@@ -188,6 +188,18 @@ function handleApiPost(data) {
     case "updateMember":
       return updateMember(data.memberId, data);
 
+    case "getQueueExemptions":
+      return { success: true, data: getQueueExemptions(data) };
+
+    case "addQueueExemption":
+      return addQueueExemption(data);
+
+    case "updateQueueExemption":
+      return updateQueueExemption(data);
+
+    case "deleteQueueExemption":
+      return deleteQueueExemption(data);
+
     case "resetMonthlyQuota":
       return resetMonthlyQuota();
 

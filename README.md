@@ -12,7 +12,8 @@ Aplikasi Google Apps Script untuk mengelola anggota, jadwal pasokan LPG, antrian
 - **Contoh jadwal operasional**: 25 tabung setiap Jumat sore (empat batch per bulan); jumlah aktual dapat disesuaikan.
 - **Alur distribusi**: Kuota dan jadwal dapat disesuaikan. Nilai default yang digunakan sistem adalah 25 tabung per batch, dengan pemilihan anggota berdasarkan riwayat pembelian bulanan, tanggal pembelian terakhir, total pembelian kumulatif, dan ID anggota.
   1. Pengurus membuat batch dan menjalankan **Generate Antrian** sesuai kuota batch.
-  2. Transaksi pengambilan memperbarui stok batch serta riwayat pembelian anggota.
+  2. Anggota yang tercatat pada pengecualian antrian LPG dilewati saat antrian digenerate. Admin dapat menggenerate ulang batch terakhir; antrian yang sudah diambil atau memiliki catatan data MAP dipertahankan.
+  3. Transaksi pengambilan memperbarui stok batch serta riwayat pembelian anggota.
 - **Beranda dan laporan**: Menampilkan ringkasan distribusi, batch, pencarian antrian, dan laporan anggota.
 - **WhatsApp**: Membuat draf pesan personal untuk dibuka di WhatsApp serta menyalin teks pengumuman grup. Aplikasi tidak mengirim pesan WhatsApp secara otomatis; pencatatan waktu adalah log tindakan dari aplikasi, bukan konfirmasi bahwa pesan terkirim.
 - **Penyesuaian lapangan**: Menukar urutan, mengganti penerima, menandai antrian batal/lewat, serta mencatat pengambilan dan pembayaran.
@@ -28,13 +29,14 @@ Aplikasi Google Apps Script untuk mengelola anggota, jadwal pasokan LPG, antrian
 
 ## 2. Struktur Database (Google Spreadsheet)
 
-Database menggunakan satu file Google Spreadsheet dengan 8 lembar kerja (Sheets):
+Database menggunakan satu file Google Spreadsheet dengan 9 lembar kerja (Sheets):
 
 ```
 Google Spreadsheet Database: [KDMP_Desa_Gulun_Gas_LPG]
  ├── ANGGOTA (Data master anggota & riwayat akumulasi)
  ├── BATCH_PENGIRIMAN (Data pengiriman 25 tabung tiap Jumat)
  ├── ANTRIAN_DISTRIBUSI (Data slot antrian per batch, penyesuaian lapangan & log tindakan WA)
+ ├── PENGECUALIAN_ANTRIAN_LPG (Anggota yang dilewati saat generator membuat antrian batch baru)
  ├── TRANSAKSI_PENJUALAN (Catatan penjualan riil saat gas diambil & dibayar)
  ├── PRODUK (Master katalog barang dan layanan non-LPG)
  ├── BARANG_MASUK (Penerimaan produk dari pemasok dan penambahan stok)
@@ -172,7 +174,7 @@ graph TD
 ```
 
 ### Fitur Transaksi & Kasir:
-- **Pengaturan Massal Antrian Batch**: Tombol **Ganti Masal** menampilkan modal konfirmasi sebelum membuka pengaturan. Perubahan penerima, MAP, dan status yang tidak memerlukan transaksi langsung disimpan ke spreadsheet; bila slot belum memiliki catatan MAP, orang MAP diawali dari penerima antrian dan hanya tersimpan setelah dipilih.
+- **Pengaturan Massal Antrian Batch**: Tombol **Ganti Masal** menampilkan modal konfirmasi sebelum membuka pengaturan. Perubahan penerima, MAP, dan status yang tidak memerlukan transaksi langsung disimpan ke spreadsheet; bila slot belum memiliki catatan MAP, kolom Orang MAP tetap kosong sampai anggota dipilih. Pada slot berstatus **SUDAH_DIAMBIL**, tersedia aksi **Batalkan Pengambilan** yang menghapus transaksi terkait, mengembalikan status ke `MENUNGGU`, serta mengoreksi stok batch dan rekap pembelian anggota.
 - **Pengumuman WhatsApp**: Teks daftar antrian dapat diperiksa dan diedit pada modal dengan pratinjau langsung sebelum disalin. Nama hari pada jadwal mengikuti tanggal batch; tampilan jadwal tidak menyertakan jam.
 - **Konfirmasi pengambilan dan pembayaran (`confirmPickupAndPayment`)**: Mencatat pembeli/pengambil, metode bayar, transaksi, serta perubahan stok dan riwayat pembelian. Perubahan status menjadi **SUDAH_DIAMBIL** dari pengaturan massal memakai modal **Konfirmasi Pengambilan & Pembayaran** yang sama; transaksi dan status baru dicatat setelah dikonfirmasi.
 - **Harga dan kuota**: Pengurus dapat mengelola nilai konfigurasi aplikasi. Periksa nilai yang tampil sebelum mencatat transaksi.

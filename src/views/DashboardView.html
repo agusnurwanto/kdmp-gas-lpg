@@ -26,7 +26,7 @@
   <!-- KPI Metrics Grid -->
   <div class="kpi-grid">
     <div class="kpi-card">
-      <span class="kpi-label">TOTAL ANGGOTA DESA</span>
+      <span class="kpi-label">TOTAL ANGGOTA KOPERASI</span>
       <div id="stat-total-members" class="kpi-value">0</div>
       <div class="kpi-desc">Warga terdaftar di <span id="members-org-name">KDMP Gulun</span></div>
     </div>
@@ -48,6 +48,18 @@
       <div id="stat-unserved-count" class="kpi-value" style="color: var(--primary);">0</div>
       <div class="kpi-desc">Prioritas antrian batch berikutnya</div>
     </div>
+
+    <div class="kpi-card">
+      <span class="kpi-label">ANGGOTA TIDAK MEMBELI</span>
+      <div id="stat-nonbuying-count" class="kpi-value" style="color: var(--warning);">0</div>
+      <div class="kpi-desc">Anggota dengan pengecualian antrian LPG 3kg</div>
+    </div>
+
+    <div class="kpi-card">
+      <span class="kpi-label">ANGGOTA TIDAK AKTIF</span>
+      <div id="stat-inactive-count" class="kpi-value" style="color: var(--text-muted);">0</div>
+      <div class="kpi-desc">Anggota dengan status keanggotaan tidak aktif</div>
+    </div>
   </div>
 
   <!-- Filter & Search Toolbar -->
@@ -58,13 +70,17 @@
       <select id="report-filter-status" class="select-control" onchange="filterReportTable()">
         <option value="ALL">Semua Status Kuota</option>
         <option value="UNSERVED">⏳ Belum Dapat Bulan Ini (Prioritas)</option>
+        <option value="NOT_BUYING">ℹ️ Tidak Membeli (Pengecualian Antrian)</option>
         <option value="SERVED">✅ Sudah Dapat Bulan Ini</option>
+        <option value="INACTIVE">⛔ Tidak Aktif</option>
       </select>
     </div>
     <div class="toolbar-right">
       <!-- Tombol CSV hanya untuk admin -->
       <button id="btn-export-csv" class="btn btn-outline admin-tab" onclick="exportReportToCSV()"
         style="display:none;">📥 Download CSV</button>
+      <button id="btn-copy-wa-data" class="btn btn-outline admin-tab" onclick="copyReportDataForWhatsApp()"
+        style="display:none;">📋 Copy Data WA</button>
     </div>
   </div>
 

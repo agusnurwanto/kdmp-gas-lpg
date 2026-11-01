@@ -3,6 +3,7 @@
   let currentBatches = [];
   let currentQueue = [];
   let allMembersCache = [];
+  let queueExemptionsCache = [];
   let productManagementCache = [];
   let productMembersCache = [];
   let productHistoryCache = { stockIn: [], sales: [] };
@@ -485,7 +486,7 @@
         return;
       }
       if (!window.confirm(
-        "Restore akan mengganti isi delapan sheet aplikasi termasuk master produk dan riwayat stok/penjualan dengan isi file " +
+        "Restore akan mengganti isi sembilan sheet aplikasi termasuk master produk, riwayat stok/penjualan, dan pengecualian antrian dengan isi file " +
         file.name + ". Sheet lain tidak diubah. Pastikan file benar sebelum melanjutkan."
       )) return;
 
@@ -1689,10 +1690,13 @@
       }
 
       state.options = allMembersCache.filter(function (member) {
-        if ((!settings.includeInactive && member.status_aktif !== "AKTIF") || member.id_anggota === settings.excludeId) return false;
+        if ((!settings.includeInactive && member.status_aktif !== "AKTIF") ||
+            member.id_anggota === settings.excludeId ||
+            (Array.isArray(settings.excludeIds) && settings.excludeIds.indexOf(member.id_anggota) !== -1)) return false;
         const name = String(member.nama_lengkap || "").toLocaleLowerCase("id");
         const nik = String(member.no_ktp || "").toLocaleLowerCase("id");
-        return !query || name.includes(query) || nik.includes(query);
+        const memberId = String(member.id_anggota || "").toLocaleLowerCase("id");
+        return !query || name.includes(query) || nik.includes(query) || memberId.includes(query);
       }).slice().sort(function (a, b) {
         return String(a.nama_lengkap || "").localeCompare(String(b.nama_lengkap || ""), "id");
       }).slice(0, 10);
@@ -1897,14 +1901,10 @@
       const mapField = createMemberControl(
         "Orang MAP",
         "map",
-        entry.currentMapMemberId || item.id_anggota_penerima,
+        entry.currentMapMemberId,
         "newMapMemberId",
         true
       );
-      if (!entry.currentMapMemberId) {
-        const mapStatus = mapField.control.querySelector(".member-combobox-status");
-        if (mapStatus) mapStatus.textContent = "Pilihan awal mengikuti penerima antrian; pilih anggota untuk menyimpan data MAP.";
-      }
       const statusControl = document.createElement("div");
       statusControl.className = "bulk-replace-control";
       const statusLabel = document.createElement("label");
@@ -1925,7 +1925,17 @@
         statusSelect.appendChild(option);
       });
       statusSelect.value = entry.currentStatus;
-      statusControl.append(statusLabel, statusSelect);
+      const cancelPickupButton = document.createElement("button");
+      cancelPickupButton.type = "button";
+      cancelPickupButton.className = "btn btn-outline btn-sm";
+      cancelPickupButton.textContent = "Batalkan Pengambilan";
+      cancelPickupButton.style.width = "100%";
+      cancelPickupButton.style.marginTop = "8px";
+      cancelPickupButton.hidden = true;
+      cancelPickupButton.addEventListener("click", function () {
+        cancelBulkPickup(entry);
+      });
+      statusControl.append(statusLabel, statusSelect, cancelPickupButton);
       const rowStatus = document.createElement("div");
       rowStatus.className = "bulk-replace-row-status" + (entry.isError ? " is-error" : "");
       rowStatus.setAttribute("aria-live", "polite");
@@ -1938,6 +1948,7 @@
       entry.recipientInput = recipientField.input;
       entry.mapInput = mapField.input;
       entry.statusSelect = statusSelect;
+      entry.cancelPickupButton = cancelPickupButton;
       entry.rowStatus = rowStatus;
       entry.recipientCombo = recipientField.combo;
       entry.mapCombo = mapField.combo;
@@ -1974,6 +1985,64 @@
     (entry.controls || []).forEach(function (control) {
       control.disabled = entry.pending || (taken && control !== entry.mapInput);
     });
+    if (entry.cancelPickupButton) {
+      entry.cancelPickupButton.hidden = !taken;
+      entry.cancelPickupButton.disabled = entry.pending || !taken;
+    }
+  }
+
+  function cancelBulkPickup(entry) {
+    if (!bulkReplaceState || entry.pending || entry.currentStatus !== "SUDAH_DIAMBIL") return;
+    if (!confirm(
+      "Batalkan pengambilan antrian ini? Transaksi akan dihapus, status kembali MENUNGGU, " +
+      "dan stok batch serta rekap pembelian anggota akan dikoreksi."
+    )) return;
+
+    const requestState = bulkReplaceState;
+    entry.pending = true;
+    entry.isError = false;
+    entry.message = "Membatalkan pengambilan dan mengoreksi transaksi...";
+    requestState.pending++;
+    updateBulkQueueEntryControls(entry);
+    if (entry.rowStatus) entry.rowStatus.textContent = entry.message;
+    updateBulkReplaceSummary();
+
+    appScript.run
+      .withSuccessHandler(function (response) {
+        const result = response || { success: false, message: "Server tidak mengembalikan hasil pembatalan." };
+        completeBulkQueueChange(
+          requestState,
+          entry,
+          "newStatus",
+          "MENUNGGU",
+          null,
+          entry.statusSelect,
+          result
+        );
+        if (result.success) {
+          const queueItem = currentQueue.find(function (item) { return item.id_antrian === entry.queueId; });
+          if (queueItem) queueItem.waktu_ambil = "";
+          showToast(result.message || "Pengambilan berhasil dibatalkan.");
+          loadBatches();
+          loadDashboardData();
+          loadMembersData();
+          loadPublicData();
+        }
+      })
+      .withFailureHandler(function (error) {
+        if (handleAdminRequestError(error)) {
+          completeBulkQueueChange(requestState, entry, "newStatus", "MENUNGGU", null, entry.statusSelect, {
+            success: false,
+            message: "Sesi admin berakhir."
+          });
+          return;
+        }
+        completeBulkQueueChange(requestState, entry, "newStatus", "MENUNGGU", null, entry.statusSelect, {
+          success: false,
+          message: error && error.message ? error.message : "Pembatalan pengambilan gagal."
+        });
+      })
+      .cancelPickupAndPayment(entry.queueId, getAdminToken());
   }
 
   function saveBulkQueueChange(entry, fieldName, value, member, input) {
@@ -2210,6 +2279,8 @@
           (data.quotaFulfillmentPercentage || 0) + "% kuota bulanan terdistribusi";
         document.getElementById("stat-served-count").textContent = data.servedCountMonth || 0;
         document.getElementById("stat-unserved-count").textContent = data.unservedCountMonth || 0;
+        document.getElementById("stat-nonbuying-count").textContent = data.nonBuyingExemptCount || 0;
+        document.getElementById("stat-inactive-count").textContent = data.inactiveMemberCount || 0;
       })
       .withFailureHandler(function (err) {
         console.error("Gagal memuat dashboard:", err);
@@ -2229,7 +2300,7 @@
         showToast(err && err.message ? err.message : "Data anggota gagal dimuat.", true);
       });
     if (isAdmin) memberRequest.getAdminMembers(getAdminToken());
-    else memberRequest.getAllMembers();
+    else memberRequest.getReportMembers();
   }
 
   function reportColumnCount() {
@@ -2254,6 +2325,10 @@
     if (key === "priority") {
       var priorityOrder = Number(a.total_beli_bulan_ini > 0) - Number(b.total_beli_bulan_ini > 0);
       if (priorityOrder) return priorityOrder;
+      if (a.total_beli_bulan_ini === 0 && b.total_beli_bulan_ini === 0) {
+        var exemptionOrder = Number(a.is_pengecualian_antrian) - Number(b.is_pengecualian_antrian);
+        if (exemptionOrder) return exemptionOrder;
+      }
       return String(a.nama_lengkap || "").localeCompare(String(b.nama_lengkap || ""), "id") ||
         String(a.id_anggota || "").localeCompare(String(b.id_anggota || ""), "id", { numeric: true });
     }
@@ -2315,6 +2390,15 @@
     members.slice().sort(compareReportMembers).forEach(function (m) {
       var tr = document.createElement("tr");
       var isServed = m.total_beli_bulan_ini > 0;
+      var isInactive = m.status_aktif !== "AKTIF";
+      var isNonBuyingExempt = !isServed && m.is_pengecualian_antrian;
+      var quotaStatus = isInactive
+        ? "Tidak Aktif (" + (m.alasan_keluar || "Alasan tidak tersedia") + ")"
+        : isServed
+          ? "Sudah Ambil (" + m.total_beli_bulan_ini + ")"
+          : isNonBuyingExempt
+            ? "Tidak Membeli (" + (m.alasan_tidak_membeli || "Alasan tidak tersedia") + ")"
+            : "Belum Dapat (Prioritas)";
       var cells = [
         { value: m.id_anggota || "-", strong: true },
         { value: m.nama_lengkap || "-" },
@@ -2325,7 +2409,7 @@
         { value: m.total_beli_bulan_ini || 0 },
         ...(isCumulativeReportVisible() ? [{ value: m.total_beli_kumulatif || 0 }] : []),
         { value: m.tgl_terakhir_beli || "-" },
-        { badge: true, value: isServed ? "Sudah Ambil (" + m.total_beli_bulan_ini + ")" : "Belum Dapat (Prioritas)", className: isServed ? "kpi-badge badge-success" : "kpi-badge badge-primary" }
+        { badge: true, value: quotaStatus, className: isInactive ? "kpi-badge badge-inactive" : isServed ? "kpi-badge badge-success" : isNonBuyingExempt ? "kpi-badge badge-warning" : "kpi-badge badge-primary" }
       );
       cells.forEach(function (cellData) {
         var cell = document.createElement("td");
@@ -2349,21 +2433,99 @@
     });
   }
 
-  function filterReportTable() {
+  function getFilteredReportMembers() {
     var query = String(document.getElementById("report-search").value || "").toLowerCase().trim();
     var filterStatus = document.getElementById("report-filter-status").value;
 
-    var filtered = allMembersCache.filter(function (m) {
+    return allMembersCache.filter(function (m) {
       var matchSearch = String(m.nama_lengkap || "").toLowerCase().includes(query) ||
         String(m.id_anggota || "").toLowerCase().includes(query) ||
         String(m.rt_rw || "").toLowerCase().includes(query);
       var matchStatus = true;
-      if (filterStatus === "UNSERVED") matchStatus = (m.total_beli_bulan_ini === 0);
-      if (filterStatus === "SERVED") matchStatus = (m.total_beli_bulan_ini > 0);
+      if (filterStatus === "UNSERVED") matchStatus = (m.status_aktif === "AKTIF" && m.total_beli_bulan_ini === 0 && !m.is_pengecualian_antrian);
+      if (filterStatus === "NOT_BUYING") matchStatus = (m.status_aktif === "AKTIF" && m.total_beli_bulan_ini === 0 && m.is_pengecualian_antrian);
+      if (filterStatus === "SERVED") matchStatus = (m.status_aktif === "AKTIF" && m.total_beli_bulan_ini > 0);
+      if (filterStatus === "INACTIVE") matchStatus = (m.status_aktif !== "AKTIF");
       return matchSearch && matchStatus;
     });
+  }
 
-    renderReportTable(filtered);
+  function filterReportTable() {
+    renderReportTable(getFilteredReportMembers());
+  }
+
+  async function copyReportDataForWhatsApp() {
+    if (!isAdmin) {
+      showToast("Login admin diperlukan untuk menyalin data laporan.", true);
+      return;
+    }
+
+    const purchasingMembers = getFilteredReportMembers()
+      .filter(function (member) {
+        return Number(member.total_beli_bulan_ini || 0) > 0;
+      })
+      .sort(compareReportMembers);
+
+    const columns = ["No", "Nama", "Alamat", "Beli Bulan Ini"];
+    if (isCumulativeReportVisible()) columns.push("Total Kumulatif");
+    const summaryValueIds = [
+      "stat-total-members",
+      "stat-monthly-quota",
+      "stat-served-count",
+      "stat-unserved-count",
+      "stat-nonbuying-count",
+      "stat-inactive-count"
+    ];
+    const rows = ["REKAP LAPORAN"];
+    summaryValueIds.forEach(function (valueId) {
+      const valueElement = document.getElementById(valueId);
+      const card = valueElement && valueElement.closest(".kpi-card");
+      if (!card) return;
+      const label = card.querySelector(".kpi-label");
+      const description = card.querySelector(".kpi-desc");
+      const value = valueElement.textContent.trim();
+      const detail = description ? description.textContent.trim() : "";
+      rows.push(
+        (label ? label.textContent.trim() : valueId) + ": " + value +
+        (detail ? " (" + detail + ")" : "")
+      );
+    });
+    rows.push("", columns.join("\t"));
+    purchasingMembers.forEach(function (member, index) {
+      const values = [
+        String(index + 1),
+        member.nama_lengkap || "-",
+        member.rt_rw || "-",
+        String(Number(member.total_beli_bulan_ini || 0))
+      ];
+      if (isCumulativeReportVisible()) values.push(String(Number(member.total_beli_kumulatif || 0)));
+      rows.push(values.map(function (value) {
+        return String(value).replace(/[\t\r\n]+/g, " ");
+      }).join("\t"));
+    });
+    const clipboardText = rows.join("\n");
+
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(clipboardText);
+      } else {
+        const textarea = document.createElement("textarea");
+        textarea.value = clipboardText;
+        textarea.setAttribute("readonly", "");
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        const copied = document.execCommand("copy");
+        textarea.remove();
+        if (!copied) throw new Error("Browser menolak akses clipboard.");
+      }
+      showToast(purchasingMembers.length
+        ? "Rekap dan data pembelian bulan ini berhasil disalin."
+        : "Rekap laporan disalin; tidak ada anggota pembeli sesuai filter.");
+    } catch (error) {
+      showToast(error && error.message ? error.message : "Data gagal disalin ke clipboard.", true);
+    }
   }
 
   function exportReportToCSV() {
@@ -2580,6 +2742,259 @@
       }
       tbody.appendChild(tr);
     });
+  }
+
+  function openQueueExemptionsModal() {
+    if (!isAdmin || !getAdminToken()) {
+      showToast("Login admin diperlukan untuk mengelola pengecualian antrian.", true);
+      return;
+    }
+    openModal("modal-queue-exemptions");
+    loadQueueExemptions();
+  }
+
+  function loadQueueExemptions() {
+    const tbody = document.getElementById("queue-exemptions-table-body");
+    if (!tbody) return;
+    tbody.innerHTML = "<tr><td colspan='6' style='text-align:center;padding:24px;color:var(--text-muted);'>Memuat daftar pengecualian...</td></tr>";
+    appScript.run
+      .withSuccessHandler(function (items) {
+        queueExemptionsCache = Array.isArray(items) ? items : [];
+        renderQueueExemptionsTable();
+      })
+      .withFailureHandler(function (error) {
+        if (handleAdminRequestError(error)) return;
+        tbody.innerHTML = "<tr><td colspan='6' style='text-align:center;padding:24px;color:var(--danger);'>Daftar pengecualian gagal dimuat.</td></tr>";
+        showToast(error && error.message ? error.message : "Daftar pengecualian gagal dimuat.", true);
+      })
+      .getQueueExemptions({ sessionToken: getAdminToken() });
+  }
+
+  function renderQueueExemptionsTable() {
+    const tbody = document.getElementById("queue-exemptions-table-body");
+    if (!tbody) return;
+    tbody.replaceChildren();
+    if (!queueExemptionsCache.length) {
+      const row = document.createElement("tr");
+      const cell = document.createElement("td");
+      cell.colSpan = 6;
+      cell.style.cssText = "text-align:center;padding:24px;color:var(--text-muted);";
+      cell.textContent = "Belum ada anggota yang dikecualikan.";
+      row.appendChild(cell);
+      tbody.appendChild(row);
+      return;
+    }
+
+    queueExemptionsCache.forEach(function (item, index) {
+      const row = document.createElement("tr");
+      [String(index + 1), item.id_anggota || "-", item.nama_lengkap || "-", item.rt_rw || "-", item.alasan || "-"].forEach(function (value) {
+        const cell = document.createElement("td");
+        cell.textContent = value;
+        row.appendChild(cell);
+      });
+
+      const actionCell = document.createElement("td");
+      const editButton = document.createElement("button");
+      editButton.className = "btn btn-outline btn-sm";
+      editButton.type = "button";
+      editButton.textContent = "Edit";
+      editButton.addEventListener("click", function () { openQueueExemptionForm(item); });
+      const deleteButton = document.createElement("button");
+      deleteButton.className = "btn btn-outline btn-sm";
+      deleteButton.type = "button";
+      deleteButton.style.marginLeft = "6px";
+      deleteButton.textContent = "Hapus";
+      deleteButton.addEventListener("click", function () { removeQueueExemption(item); });
+      actionCell.append(editButton, deleteButton);
+      row.appendChild(actionCell);
+      tbody.appendChild(row);
+    });
+  }
+
+  function copyQueueExemptionsToWhatsApp() {
+    if (!queueExemptionsCache.length) {
+      showToast("Belum ada data pengecualian untuk disalin.", true);
+      return;
+    }
+    if (!navigator.clipboard || !navigator.clipboard.writeText) {
+      showToast("Fitur salin tidak tersedia di browser ini.", true);
+      return;
+    }
+    const text = queueExemptionsCache.map(function (item, index) {
+      return "No: " + (index + 1) +
+        "\nNama Lengkap: " + (item.nama_lengkap || "-") +
+        "\nAlamat: " + (item.rt_rw || "-") +
+        "\nAlasan tidak membeli LPG 3kg: " + (item.alasan || "-");
+    }).join("\n\n");
+    navigator.clipboard.writeText(text).then(function () {
+      showToast("Data pengecualian berhasil disalin. Silakan tempel di WhatsApp.");
+    }).catch(function (error) {
+      console.error("Gagal menyalin daftar pengecualian:", error);
+      showToast("Data tidak dapat disalin. Periksa izin clipboard browser lalu coba lagi.", true);
+    });
+  }
+
+  function regenerateLastBatchQueue() {
+    if (!isAdmin || !getAdminToken()) {
+      showToast("Login admin diperlukan untuk generate ulang antrian.", true);
+      return;
+    }
+
+    if (!confirm(
+      "Generate ulang antrian pada batch terakhir?\n\n" +
+      "Hanya antrian yang belum diambil gas dan belum memiliki data MAP yang akan diubah. " +
+      "Antrian yang sudah diambil atau memiliki data MAP akan tetap dipertahankan. " +
+      "Catatan WA pada slot yang digenerate ulang akan dihapus. " +
+      "Perubahan ini hanya berlaku untuk batch terakhir dan tidak dapat dibatalkan."
+    )) return;
+
+    const button = document.getElementById("regenerate-last-batch-queue-button");
+    if (button) button.disabled = true;
+    showToast("Sedang menggenerate ulang antrian pada batch terakhir...");
+
+    appScript.run
+      .withSuccessHandler(function (res) {
+        if (button) button.disabled = false;
+        showToast(res && res.message ? res.message : "Generate ulang antrian selesai.");
+        if (!res || !res.success) return;
+        loadBatches(false);
+        loadDashboardData();
+        loadPublicData();
+      })
+      .withFailureHandler(function (error) {
+        if (button) button.disabled = false;
+        if (!handleAdminRequestError(error)) {
+          showToast(error && error.message ? error.message : "Generate ulang antrian gagal.", true);
+        }
+      })
+      .regenerateLastBatchQueue(getAdminToken());
+  }
+
+  function openQueueExemptionForm(item) {
+    if (!isAdmin) {
+      showToast("Login admin diperlukan untuk mengelola pengecualian antrian.", true);
+      return;
+    }
+    if (!allMembersCache.length) {
+      appScript.run
+        .withSuccessHandler(function (members) {
+          allMembersCache = Array.isArray(members) ? members : [];
+          if (!allMembersCache.length) {
+            showToast("Belum ada data anggota untuk dipilih.", true);
+            return;
+          }
+          openQueueExemptionForm(item);
+        })
+        .withFailureHandler(function (error) {
+          if (!handleAdminRequestError(error)) {
+            showToast(error && error.message ? error.message : "Data anggota gagal dimuat.", true);
+          }
+        })
+        .getAdminMembers(getAdminToken());
+      return;
+    }
+    const editing = !!item;
+    const search = document.getElementById("queue-exemption-member-search");
+    const options = document.getElementById("queue-exemption-member-options");
+    const selection = document.getElementById("queue-exemption-member-selection");
+    const excludedIds = queueExemptionsCache
+      .filter(function (entry) { return !editing || entry.id_anggota !== item.id_anggota; })
+      .map(function (entry) { return entry.id_anggota; });
+    document.getElementById("queue-exemption-form-title").textContent = editing
+      ? "Edit Pengecualian Antrian"
+      : "Tambah Pengecualian Antrian";
+    document.getElementById("queue-exemption-original-member-id").value = editing ? item.id_anggota : "";
+    document.getElementById("queue-exemption-reason").value = editing ? item.alasan : "";
+    search.value = "";
+    initializeMemberCombobox(search, options, selection, {
+      initialMemberId: editing ? item.id_anggota : "",
+      includeInactive: true,
+      excludeIds: excludedIds,
+      subject: "Anggota"
+    });
+    document.getElementById("save-queue-exemption-button").disabled = false;
+    document.getElementById("save-queue-exemption-button").textContent = "Simpan";
+    openModal("modal-queue-exemption-form");
+  }
+
+  function saveQueueExemption() {
+    const saveButton = document.getElementById("save-queue-exemption-button");
+    const originalId = document.getElementById("queue-exemption-original-member-id").value;
+    const memberSearch = document.getElementById("queue-exemption-member-search");
+    const memberState = memberSearch._memberComboState;
+    const memberId = memberState ? memberState.selectedId : "";
+    const reason = document.getElementById("queue-exemption-reason").value.trim();
+    if (!memberId) {
+      showToast("Pilih anggota yang akan dikecualikan.", true);
+      return;
+    }
+    if (!reason) {
+      showToast("Alasan pengecualian wajib diisi.", true);
+      return;
+    }
+    const data = {
+      id_anggota: memberId,
+      alasan: reason,
+      sessionToken: getAdminToken()
+    };
+    let request = appScript.run;
+    if (originalId) {
+      data.id_anggota_lama = originalId;
+      request = request.withSuccessHandler(function (result) {
+        finishQueueExemptionSave(result);
+      }).withFailureHandler(function (error) {
+        finishQueueExemptionError(error);
+      });
+      request.updateQueueExemption(data);
+    } else {
+      request
+        .withSuccessHandler(finishQueueExemptionSave)
+        .withFailureHandler(finishQueueExemptionError)
+        .addQueueExemption(data);
+    }
+    saveButton.disabled = true;
+    saveButton.textContent = "Menyimpan...";
+  }
+
+  function finishQueueExemptionSave(result) {
+    const saveButton = document.getElementById("save-queue-exemption-button");
+    saveButton.disabled = false;
+    saveButton.textContent = "Simpan";
+    if (!result || !result.success) {
+      showToast(result && result.message ? result.message : "Pengecualian antrian gagal disimpan.", true);
+      return;
+    }
+    closeModal("modal-queue-exemption-form");
+    showToast(result.message || "Pengecualian antrian berhasil disimpan.");
+    loadQueueExemptions();
+  }
+
+  function finishQueueExemptionError(error) {
+    const saveButton = document.getElementById("save-queue-exemption-button");
+    saveButton.disabled = false;
+    saveButton.textContent = "Simpan";
+    if (!handleAdminRequestError(error)) {
+      showToast(error && error.message ? error.message : "Pengecualian antrian gagal disimpan.", true);
+    }
+  }
+
+  function removeQueueExemption(item) {
+    if (!confirm("Hapus pengecualian antrian untuk " + item.nama_lengkap + "? Anggota dapat kembali masuk ke antrian batch berikutnya.")) return;
+    appScript.run
+      .withSuccessHandler(function (result) {
+        if (!result || !result.success) {
+          showToast(result && result.message ? result.message : "Pengecualian antrian gagal dihapus.", true);
+          return;
+        }
+        showToast(result.message || "Pengecualian antrian berhasil dihapus.");
+        loadQueueExemptions();
+      })
+      .withFailureHandler(function (error) {
+        if (!handleAdminRequestError(error)) {
+          showToast(error && error.message ? error.message : "Pengecualian antrian gagal dihapus.", true);
+        }
+      })
+      .deleteQueueExemption({ id_anggota: item.id_anggota, sessionToken: getAdminToken() });
   }
 
   function compareMembersForTable(a, b) {

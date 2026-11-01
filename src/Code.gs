@@ -18,6 +18,7 @@ const CONFIG = {
     ANGGOTA: "ANGGOTA",
     BATCH_PENGIRIMAN: "BATCH_PENGIRIMAN",
     ANTRIAN_DISTRIBUSI: "ANTRIAN_DISTRIBUSI",
+    PENGECUALIAN_ANTRIAN_LPG: "PENGECUALIAN_ANTRIAN_LPG",
     TRANSAKSI_PENJUALAN: "TRANSAKSI_PENJUALAN",
     PRODUK: "PRODUK",
     BARANG_MASUK: "BARANG_MASUK",
@@ -209,7 +210,7 @@ function getDatabase() {
 
 /**
  * Fungsi Setup Inisialisasi Database Google Spreadsheet
- * Membuat 8 sheet tabel jika belum ada dan mengisi konfigurasi awal.
+ * Membuat 9 sheet tabel jika belum ada dan mengisi konfigurasi awal.
  */
 function setupDatabase(spreadsheetId) {
   let ss;
@@ -272,6 +273,8 @@ function setupDatabase(spreadsheetId) {
         .setFontWeight("bold").setBackground("#0284C7").setFontColor("#FFFFFF");
     }
   }
+
+  getQueueExemptionSheet_();
 
   // 4. Sheet TRANSAKSI_PENJUALAN
   let sheetTrx = ss.getSheetByName(CONFIG.SHEETS.TRANSAKSI_PENJUALAN);

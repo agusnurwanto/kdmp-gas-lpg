@@ -22,6 +22,14 @@ Aplikasi Web KDMP Desa Gulun dirancang dengan 2 tingkatan akses yang aman dan mu
 > 2. Masukkan PIN Admin (Default awal: **`123456`**).
 > 3. Menu pengelolaan antrian, kasir, anggota, produk, dan setup akan otomatis muncul.
 
+### Pengecualian Antrian LPG 3kg
+
+1. Buka tab **Master Anggota** dan klik **`+ Pengecualian Antrian LPG 3kg`**.
+2. Klik **`+ Tambah Data`**, pilih anggota, lalu isi alasan tidak membeli LPG 3kg dan simpan. Satu anggota hanya dapat memiliki satu catatan aktif.
+3. Gunakan tombol **Edit** untuk mengubah anggota atau alasan, dan **Hapus** untuk menghapus pengecualian.
+4. Gunakan **Copy Data WA** untuk menyalin daftar nomor, nama, alamat, dan alasan agar dapat ditempel pada WhatsApp.
+5. Anggota dalam daftar dilewati saat pengurus membuat atau menggenerate ulang antrian. Tombol **Generate Ulang Antrian** hanya memproses batch terakhir: slot yang belum diambil dan belum memiliki catatan data MAP dapat berubah, sedangkan slot yang sudah diambil atau memiliki data MAP dipertahankan. Catatan waktu WA pada slot yang berubah akan dihapus. Tindakan ini meminta konfirmasi sebelum dijalankan.
+
 ---
 
 ## 2. Pengelolaan Produk Non-LPG
@@ -96,7 +104,7 @@ Jika pada hari H terjadi situasi khusus:
 - **Pengaturan Massal Batch**
   - Klik **`⇄ Ganti Masal`**, lalu atur penerima, orang MAP, dan/atau status pengambilan per slot.
   - Setiap perubahan tersimpan otomatis. Perubahan status menjadi `SUDAH_DIAMBIL` akan mencatat transaksi TUNAI memakai harga aplikasi dan nama anggota penerima sebagai pengambil, lalu memperbarui stok serta kuota.
-  - Status pengambilan yang sudah memiliki transaksi tidak dapat dibalik lewat pengaturan massal.
+  - Untuk slot berstatus `SUDAH_DIAMBIL`, tombol **Batalkan Pengambilan** tersedia di bawah status. Setelah konfirmasi, transaksi terkait dihapus, status slot kembali `MENUNGGU`, dan stok batch serta rekap pembelian anggota dikoreksi.
 
 ---
 
@@ -114,12 +122,16 @@ Jika pada hari H terjadi situasi khusus:
 
 Pengurus, kepala desa, dan seluruh warga dapat memantau realisasi kuota secara langsung di tab **📊 Laporan Rekap**:
 - **Statistik Kuota Bulanan**: Memantau berapa tabung yang sudah terealisasi dari kuota 100 tabung per bulan.
+- Ringkasan anggota membedakan warga **Belum Dapat (Prioritas)** dari **Anggota Tidak Membeli** yang tercatat pada Pengecualian Antrian LPG 3kg.
+- Statistik juga menampilkan jumlah **Anggota Tidak Aktif**; kolom Status Kuota menampilkan alasan keluar untuk anggota yang berstatus tidak aktif.
 - Kolom **Total Kumulatif** selalu ditampilkan kepada admin; untuk pengunjung publik, kolom tetap mengikuti pilihan privasi di menu pengaturan.
 - **Penyaringan Cepat**:
   - Filter `⏳ Belum Dapat Bulan Ini (Prioritas)` untuk melihat warga yang berhak atas alokasi berikutnya.
+  - Filter `ℹ️ Tidak Membeli (Pengecualian Antrian)` untuk melihat anggota beserta alasan pengecualiannya.
   - Filter `✅ Sudah Dapat Bulan Ini` untuk audit penyaluran.
   - Pencarian berdasarkan nama, NIK, atau nomor RT/RW.
 - **Unduh Laporan (Khusus Admin)**: Klik tombol **`📥 Download CSV`** untuk mengunduh rekapitulasi data penjualan ke format Excel/Spreadsheet untuk laporan resmi pengurus koperasi.
+- **Copy Data WA (Khusus Admin)**: Klik tombol **`📋 Copy Data WA`** untuk menyalin daftar anggota yang membeli bulan ini (No, Nama, Alamat/RT-RW, jumlah pembelian, dan Total Kumulatif sesuai pengaturan tampilan) agar siap ditempel ke WhatsApp.
 
 ---
 
@@ -129,8 +141,8 @@ Untuk menjaga keamanan operasional pangkalan:
 1. Buka tab **⚙️ Setup & PIN** (hanya terlihat saat login Admin).
 2. Pada kartu **Keamanan & Autentikasi**, masukkan PIN Lama dan PIN Baru (minimal 4 digit).
 3. Klik **`Simpan PIN Baru`**. PIN baru langsung tersimpan aman di database Spreadsheet.
-4. Pada kartu **Backup & Restore Data JSON**, klik **`Unduh Backup JSON`** untuk menyimpan salinan delapan sheet aplikasi. Nama file memuat nama koperasi, hari, dan tanggal backup.
-5. Untuk pemulihan, pilih file backup JSON lalu klik **`Restore dari JSON`**. Pastikan file benar: restore mengganti isi delapan sheet aplikasi (anggota, batch, antrian, transaksi LPG, produk, barang masuk, transaksi produk, pengaturan) dan meminta konfirmasi; sheet lain tidak diubah. Backup versi sebelumnya tanpa sheet produk tetap dapat dipulihkan.
+4. Pada kartu **Backup & Restore Data JSON**, klik **`Unduh Backup JSON`** untuk menyimpan salinan sembilan sheet aplikasi. Nama file memuat nama koperasi, hari, dan tanggal backup.
+5. Untuk pemulihan, pilih file backup JSON lalu klik **`Restore dari JSON`**. Pastikan file benar: restore mengganti isi sembilan sheet aplikasi (anggota, batch, antrian, pengecualian antrian LPG, transaksi LPG, produk, barang masuk, transaksi produk, pengaturan) dan meminta konfirmasi; sheet lain tidak diubah. Backup versi sebelumnya tanpa sheet pengecualian tetap dapat dipulihkan.
 
 ---
 

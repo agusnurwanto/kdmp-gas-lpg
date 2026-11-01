@@ -185,31 +185,13 @@ function generateBatchQueue(batchId, quotaLimit, sessionToken) {
   }
 
   // 3. Ambil data anggota aktif
-  const sheetAnggota = db.getSheetByName(CONFIG.SHEETS.ANGGOTA);
-  const memberValues = sheetAnggota.getDataRange().getValues();
-  const candidateMembers = [];
-
-  for (let i = 1; i < memberValues.length; i++) {
-    const row = memberValues[i];
-    const status = String(row[6] || "AKTIF");
-    if (status !== "AKTIF") continue;
-
-    candidateMembers.push({
-      id_anggota: String(row[0]),
-      nama_lengkap: String(row[3]),
-      rt_rw: String(row[4]),
-      no_whatsapp: String(row[5]),
-      total_beli_kumulatif: Number(row[7] || 0),
-      total_beli_bulan_ini: Number(row[8] || 0),
-      tgl_terakhir_beli: row[9] ? new Date(row[9]).getTime() : 0 // 0 = belum pernah beli (prioritas paling awal)
-    });
-  }
+  const candidateMembers = getQueueCandidateMembers_(db);
 
   if (candidateMembers.length === 0) {
-    throw new Error("Tidak ada anggota aktif yang tersedia untuk dimasukkan ke antrian.");
+    throw new Error("Tidak ada anggota aktif yang tersedia setelah pengecualian antrian diterapkan.");
   }
   if (candidateMembers.length < quota) {
-    throw new Error(`Kuota batch ${quota} tabung, tetapi hanya ada ${candidateMembers.length} anggota aktif. Antrian tidak dibuat.`);
+    throw new Error(`Kuota batch ${quota} tabung, tetapi hanya ada ${candidateMembers.length} anggota aktif yang tersedia setelah pengecualian. Antrian tidak dibuat.`);
   }
 
   // 4. ALGORITMA SORTING ADIL (FAIR PRIORITY ROUND-ROBIN):
@@ -217,19 +199,6 @@ function generateBatchQueue(batchId, quotaLimit, sessionToken) {
   // 2. tgl_terakhir_beli paling lama / 0 (belum pernah)
   // 3. total_beli_kumulatif terendah
   // 4. id_anggota deterministik
-  candidateMembers.sort((a, b) => {
-    if (a.total_beli_bulan_ini !== b.total_beli_bulan_ini) {
-      return a.total_beli_bulan_ini - b.total_beli_bulan_ini;
-    }
-    if (a.tgl_terakhir_beli !== b.tgl_terakhir_beli) {
-      return a.tgl_terakhir_beli - b.tgl_terakhir_beli; // Yang tanggalnya paling lampau duluan
-    }
-    if (a.total_beli_kumulatif !== b.total_beli_kumulatif) {
-      return a.total_beli_kumulatif - b.total_beli_kumulatif;
-    }
-    return a.id_anggota.localeCompare(b.id_anggota);
-  });
-
   // 5. Ambil kuota teratas (misal 25 orang)
   const selectedMembers = candidateMembers.slice(0, quota);
   const nowStr = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
@@ -275,6 +244,181 @@ function generateBatchQueue(batchId, quotaLimit, sessionToken) {
       beli_bulan_ini: m.total_beli_bulan_ini
     }))
   };
+}
+
+function getQueueCandidateMembers_(db, excludedMemberIds) {
+  const sheetAnggota = db.getSheetByName(CONFIG.SHEETS.ANGGOTA);
+  const memberValues = sheetAnggota.getDataRange().getValues();
+  const exemptedMemberIds = new Set(
+    getQueueExemptionSheet_().getDataRange().getValues().slice(1)
+      .map(function (row) { return String(row[0] || "").trim(); })
+      .filter(Boolean)
+  );
+  const excludedIds = excludedMemberIds || new Set();
+  const candidateMembers = [];
+
+  for (let i = 1; i < memberValues.length; i++) {
+    const row = memberValues[i];
+    const status = String(row[6] || "AKTIF");
+    if (status !== "AKTIF") continue;
+
+    const memberId = String(row[0] || "").trim();
+    if (exemptedMemberIds.has(memberId) || excludedIds.has(memberId)) continue;
+
+    candidateMembers.push({
+      id_anggota: memberId,
+      nama_lengkap: String(row[3]),
+      rt_rw: String(row[4]),
+      no_whatsapp: String(row[5]),
+      total_beli_kumulatif: Number(row[7] || 0),
+      total_beli_bulan_ini: Number(row[8] || 0),
+      tgl_terakhir_beli: row[9] ? new Date(row[9]).getTime() : 0
+    });
+  }
+
+  candidateMembers.sort((a, b) => {
+    if (a.total_beli_bulan_ini !== b.total_beli_bulan_ini) {
+      return a.total_beli_bulan_ini - b.total_beli_bulan_ini;
+    }
+    if (a.tgl_terakhir_beli !== b.tgl_terakhir_beli) {
+      return a.tgl_terakhir_beli - b.tgl_terakhir_beli;
+    }
+    if (a.total_beli_kumulatif !== b.total_beli_kumulatif) {
+      return a.total_beli_kumulatif - b.total_beli_kumulatif;
+    }
+    return a.id_anggota.localeCompare(b.id_anggota);
+  });
+
+  return candidateMembers;
+}
+
+function regenerateLastBatchQueue(sessionToken) {
+  if (!validateSession(sessionToken)) {
+    throw new Error("Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.");
+  }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) {
+    throw new Error("Antrian sedang diproses. Coba kembali beberapa saat lagi.");
+  }
+
+  try {
+    const db = getDatabase();
+    const sheetBatch = db.getSheetByName(CONFIG.SHEETS.BATCH_PENGIRIMAN);
+    const batchValues = sheetBatch.getDataRange().getValues();
+    let batchData = null;
+
+    for (let i = batchValues.length - 1; i >= 1; i--) {
+      const batchId = String(batchValues[i][0] || "").trim();
+      if (batchId) {
+        batchData = batchValues[i];
+        break;
+      }
+    }
+    if (!batchData) {
+      throw new Error("Belum ada batch pengiriman yang dapat digenerate ulang.");
+    }
+
+    const batchId = String(batchData[0]).trim();
+    const sheetQueue = db.getSheetByName(CONFIG.SHEETS.ANTRIAN_DISTRIBUSI);
+    const queueValues = sheetQueue.getDataRange().getValues();
+    const mapColumns = getQueueMapColumns_(sheetQueue, false);
+    const transactionSheet = db.getSheetByName(CONFIG.SHEETS.TRANSAKSI_PENJUALAN);
+    const transactionValues = transactionSheet ? transactionSheet.getDataRange().getValues() : [];
+    const transactionQueueIds = new Set();
+    for (let i = 1; i < transactionValues.length; i++) {
+      const queueId = String(transactionValues[i][1] || "").trim();
+      if (queueId) transactionQueueIds.add(queueId);
+    }
+
+    const batchQueueRows = [];
+    const protectedMemberIds = new Set();
+    for (let i = 1; i < queueValues.length; i++) {
+      const row = queueValues[i];
+      if (String(row[1] || "").trim() !== batchId) continue;
+
+      const queueId = String(row[0] || "").trim();
+      const mapFields = [mapColumns.owner, mapColumns.updatedAt, mapColumns.memberId, mapColumns.memberName];
+      const hasMapRecord = mapFields.some(function (column) {
+        return column > 0 && String(row[column - 1] || "").trim() !== "";
+      });
+      const isProtected = String(row[5] || "").trim() === "SUDAH_DIAMBIL" ||
+        transactionQueueIds.has(queueId) || hasMapRecord;
+
+      batchQueueRows.push({ rowIndex: i + 1, row: row, protected: isProtected });
+      if (isProtected) {
+        [row[3], row[4]].forEach(function (memberId) {
+          const cleanId = String(memberId || "").trim();
+          if (cleanId) protectedMemberIds.add(cleanId);
+        });
+      }
+    }
+
+    if (batchQueueRows.length === 0) {
+      throw new Error("Belum ada antrian pada batch terakhir " + batchId + ".");
+    }
+
+    const rowsToRegenerate = batchQueueRows.filter(function (item) { return !item.protected; });
+    if (rowsToRegenerate.length === 0) {
+      return {
+        success: true,
+        batchId: batchId,
+        regenerated: 0,
+        protected: batchQueueRows.length,
+        message: "Tidak ada antrian yang dapat digenerate ulang pada batch " + batchId +
+          ". Semua antrian sudah diambil atau sudah memiliki data MAP."
+      };
+    }
+
+    const candidateMembers = getQueueCandidateMembers_(db, protectedMemberIds);
+    if (candidateMembers.length < rowsToRegenerate.length) {
+      throw new Error("Antrian tidak diubah. Dibutuhkan " + rowsToRegenerate.length +
+        " anggota aktif yang tersedia, tetapi hanya ditemukan " + candidateMembers.length +
+        " setelah pengecualian dan anggota pada antrian yang dilindungi diterapkan.");
+    }
+
+    const selectedMembers = candidateMembers.slice(0, rowsToRegenerate.length);
+    const nowStr = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
+    const updates = rowsToRegenerate.map(function (item, index) {
+      const member = selectedMembers[index];
+      return {
+        rowIndex: item.rowIndex,
+        values: [
+          member.id_anggota,
+          member.id_anggota,
+          "MENUNGGU",
+          "Generate ulang sistem adil (Beli Bulan Ini: " + member.total_beli_bulan_ini + ")",
+          nowStr,
+          "",
+          ""
+        ]
+      };
+    });
+
+    let runStart = 0;
+    while (runStart < updates.length) {
+      let runEnd = runStart + 1;
+      while (runEnd < updates.length && updates[runEnd].rowIndex === updates[runEnd - 1].rowIndex + 1) {
+        runEnd++;
+      }
+      const run = updates.slice(runStart, runEnd);
+      sheetQueue.getRange(run[0].rowIndex, 4, run.length, 7)
+        .setValues(run.map(function (update) { return update.values; }));
+      runStart = runEnd;
+    }
+
+    return {
+      success: true,
+      batchId: batchId,
+      regenerated: updates.length,
+      protected: batchQueueRows.length - updates.length,
+      message: "Berhasil menggenerate ulang " + updates.length + " antrian pada batch " + batchId +
+        ". " + (batchQueueRows.length - updates.length) +
+        " antrian yang sudah diambil atau memiliki data MAP tidak diubah."
+    };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /**
@@ -368,43 +512,52 @@ function saveQueueMapRecord(queueId, mapMemberId, sessionToken) {
   if (!validateSession(sessionToken)) {
     throw new Error("Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.");
   }
-  const cleanQueueId = String(queueId || "").trim();
-  const cleanMemberId = String(mapMemberId || "").trim();
-  if (!cleanQueueId) throw new Error("ID antrian wajib diisi.");
-  if (!cleanMemberId) throw new Error("Pilih anggota koperasi untuk data MAP.");
-
-  const selectedMember = getAllMembers_().find(function (member) {
-    return String(member.id_anggota) === cleanMemberId;
-  });
-  if (!selectedMember) throw new Error("Anggota terpilih tidak ditemukan atau tidak valid.");
-
-  const sheet = getDatabase().getSheetByName(CONFIG.SHEETS.ANTRIAN_DISTRIBUSI);
-  const values = sheet.getDataRange().getValues();
-  let queueRow = -1;
-  for (let i = 1; i < values.length; i++) {
-    if (String(values[i][0] || "").trim() === cleanQueueId) {
-      queueRow = i + 1;
-      break;
-    }
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) {
+    throw new Error("Antrian sedang diproses. Coba kembali beberapa saat lagi.");
   }
-  if (queueRow === -1) throw new Error(`Antrian ${cleanQueueId} tidak ditemukan.`);
 
-  const mapColumns = getQueueMapColumns_(sheet, true);
-  const updatedAt = new Date();
-  sheet.getRange(queueRow, mapColumns.owner).setValue(selectedMember.nama_lengkap);
-  sheet.getRange(queueRow, mapColumns.updatedAt).setValue(updatedAt);
-  sheet.getRange(queueRow, mapColumns.memberId).setValue(cleanMemberId);
-  sheet.getRange(queueRow, mapColumns.memberName).setValue(selectedMember.nama_lengkap);
+  try {
+    const cleanQueueId = String(queueId || "").trim();
+    const cleanMemberId = String(mapMemberId || "").trim();
+    if (!cleanQueueId) throw new Error("ID antrian wajib diisi.");
+    if (!cleanMemberId) throw new Error("Pilih anggota koperasi untuk data MAP.");
 
-  return {
-    success: true,
-    message: "Catatan MAP berhasil disimpan di spreadsheet. Data belum dikirim melalui API MAP.",
-    queueId: cleanQueueId,
-    map_atas_nama: selectedMember.nama_lengkap,
-    map_anggota_id: cleanMemberId,
-    map_nama_snapshot: selectedMember.nama_lengkap,
-    map_diperbarui_pada: Utilities.formatDate(updatedAt, "Asia/Jakarta", "yyyy-MM-dd HH:mm")
-  };
+    const selectedMember = getAllMembers_().find(function (member) {
+      return String(member.id_anggota) === cleanMemberId;
+    });
+    if (!selectedMember) throw new Error("Anggota terpilih tidak ditemukan atau tidak valid.");
+
+    const sheet = getDatabase().getSheetByName(CONFIG.SHEETS.ANTRIAN_DISTRIBUSI);
+    const values = sheet.getDataRange().getValues();
+    let queueRow = -1;
+    for (let i = 1; i < values.length; i++) {
+      if (String(values[i][0] || "").trim() === cleanQueueId) {
+        queueRow = i + 1;
+        break;
+      }
+    }
+    if (queueRow === -1) throw new Error(`Antrian ${cleanQueueId} tidak ditemukan.`);
+
+    const mapColumns = getQueueMapColumns_(sheet, true);
+    const updatedAt = new Date();
+    sheet.getRange(queueRow, mapColumns.owner).setValue(selectedMember.nama_lengkap);
+    sheet.getRange(queueRow, mapColumns.updatedAt).setValue(updatedAt);
+    sheet.getRange(queueRow, mapColumns.memberId).setValue(cleanMemberId);
+    sheet.getRange(queueRow, mapColumns.memberName).setValue(selectedMember.nama_lengkap);
+
+    return {
+      success: true,
+      message: "Catatan MAP berhasil disimpan di spreadsheet. Data belum dikirim melalui API MAP.",
+      queueId: cleanQueueId,
+      map_atas_nama: selectedMember.nama_lengkap,
+      map_anggota_id: cleanMemberId,
+      map_nama_snapshot: selectedMember.nama_lengkap,
+      map_diperbarui_pada: Utilities.formatDate(updatedAt, "Asia/Jakarta", "yyyy-MM-dd HH:mm")
+    };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /**

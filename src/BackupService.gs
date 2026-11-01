@@ -2,13 +2,14 @@
  * Backup and restore for the application-owned database sheets.
  */
 const DATABASE_BACKUP_FORMAT = "kdmp-gas-lpg-database";
-const DATABASE_BACKUP_VERSION = 2;
+const DATABASE_BACKUP_VERSION = 3;
 
 function getDatabaseBackupSheetNames_() {
   return [
     CONFIG.SHEETS.ANGGOTA,
     CONFIG.SHEETS.BATCH_PENGIRIMAN,
     CONFIG.SHEETS.ANTRIAN_DISTRIBUSI,
+    CONFIG.SHEETS.PENGECUALIAN_ANTRIAN_LPG,
     CONFIG.SHEETS.TRANSAKSI_PENJUALAN,
     CONFIG.SHEETS.PRODUK,
     CONFIG.SHEETS.BARANG_MASUK,
@@ -41,6 +42,7 @@ function decodeDatabaseBackupValue_(value) {
 
 function createDatabaseBackupPayload_() {
   const spreadsheet = getDatabase();
+  getQueueExemptionSheet_();
   const sheets = {};
   getDatabaseBackupSheetNames_().forEach(function (name) {
     const sheet = spreadsheet.getSheetByName(name);
@@ -84,7 +86,7 @@ function validateDatabaseBackup_(backup) {
   }
   if (!backup || typeof backup !== "object" ||
       backup.format !== DATABASE_BACKUP_FORMAT ||
-      [1, DATABASE_BACKUP_VERSION].indexOf(backup.version) === -1 ||
+      [1, 2, DATABASE_BACKUP_VERSION].indexOf(backup.version) === -1 ||
       !backup.sheets || typeof backup.sheets !== "object" || Array.isArray(backup.sheets)) {
     throw new Error("Format atau versi file backup tidak didukung.");
   }
@@ -93,6 +95,7 @@ function validateDatabaseBackup_(backup) {
   requiredHeaders[CONFIG.SHEETS.ANGGOTA] = ["id_anggota", "no_ktp", "no_kk", "nama_lengkap", "rt_rw", "no_whatsapp", "status_aktif", "total_beli_kumulatif", "total_beli_bulan_ini", "tgl_terakhir_beli", "catatan", "alasan_keluar"];
   requiredHeaders[CONFIG.SHEETS.BATCH_PENGIRIMAN] = ["id_batch", "tgl_jadwal", "hari", "waktu_kirim", "jumlah_stok", "jumlah_terambil", "sisa_stok", "status_batch"];
   requiredHeaders[CONFIG.SHEETS.ANTRIAN_DISTRIBUSI] = ["id_antrian", "id_batch", "no_urut", "id_anggota_asli", "id_anggota_penerima", "status_antrian", "keterangan_penyesuaian", "waktu_generate", "waktu_ambil", "waktu_terakhir_wa"];
+  requiredHeaders[CONFIG.SHEETS.PENGECUALIAN_ANTRIAN_LPG] = ["id_anggota", "alasan", "dibuat_pada", "diperbarui_pada"];
   requiredHeaders[CONFIG.SHEETS.TRANSAKSI_PENJUALAN] = ["id_transaksi", "id_antrian", "id_batch", "id_anggota", "tgl_waktu_transaksi", "jumlah_tabung", "harga_per_tabung", "total_bayar", "metode_bayar", "nama_pengambil", "petugas_pencatat"];
   requiredHeaders[CONFIG.SHEETS.PRODUK] = ["id_produk", "nama_produk", "kategori", "tipe_produk", "satuan", "harga_jual", "stok", "status_aktif", "dibuat_pada", "diperbarui_pada"];
   requiredHeaders[CONFIG.SHEETS.BARANG_MASUK] = ["id_barang_masuk", "id_produk", "nama_produk", "tgl_waktu", "jumlah", "harga_beli_satuan", "total_beli", "pemasok", "catatan", "petugas"];
@@ -105,9 +108,10 @@ function validateDatabaseBackup_(backup) {
     const isNewSheet = [
       CONFIG.SHEETS.PRODUK,
       CONFIG.SHEETS.BARANG_MASUK,
-      CONFIG.SHEETS.TRANSAKSI_PRODUK
+      CONFIG.SHEETS.TRANSAKSI_PRODUK,
+      CONFIG.SHEETS.PENGECUALIAN_ANTRIAN_LPG
     ].indexOf(name) !== -1;
-    if (backup.version === 1 && isNewSheet && rows === undefined) {
+    if (backup.version < DATABASE_BACKUP_VERSION && isNewSheet && rows === undefined) {
       cleanSheets[name] = [requiredHeaders[name]];
       return;
     }
@@ -140,6 +144,7 @@ function ensureDatabaseSheetCapacity_(sheet, rowCount, columnCount) {
 
 function restoreDatabaseBackupPayload_(backup) {
   const restoredSheets = validateDatabaseBackup_(backup);
+  getQueueExemptionSheet_();
   const spreadsheet = getDatabase();
   const sheetNames = getDatabaseBackupSheetNames_();
   const sheets = {};

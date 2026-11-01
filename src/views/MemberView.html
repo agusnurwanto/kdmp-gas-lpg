@@ -10,6 +10,7 @@
       </select>
     </div>
     <div class="toolbar-right">
+      <button class="btn btn-outline" type="button" onclick="openQueueExemptionsModal()">+ Pengecualian Antrian LPG 3kg</button>
       <button class="btn btn-primary" onclick="openAddMemberModal()">+ Tambah Anggota</button>
       <button class="btn btn-outline" onclick="loadMembersData()">🔄 Refresh</button>
     </div>
@@ -120,7 +121,7 @@
       <span class="kpi-label">CADANGAN DATABASE</span>
       <h3 style="margin: 8px 0 12px; color: var(--secondary);">Backup &amp; Restore Data JSON</h3>
       <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 14px;">
-        Backup mengunduh delapan sheet aplikasi dalam satu file JSON bernama dengan hari dan tanggal. Restore akan mengganti data delapan sheet tersebut; sheet lain tidak diubah.
+        Backup mengunduh sembilan sheet aplikasi dalam satu file JSON bernama dengan hari dan tanggal. Restore akan mengganti data sembilan sheet tersebut; sheet lain tidak diubah.
       </p>
       <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
         <button id="database-backup-button" class="btn btn-primary" type="button" onclick="downloadDatabaseBackup()">📥 Unduh Backup JSON</button>
@@ -184,6 +185,71 @@
         <input type="password" id="input-new-pin" class="input-text" placeholder="PIN Baru" style="width: 130px;">
         <button class="btn btn-outline" onclick="submitChangePin()">Simpan PIN Baru</button>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: Pengecualian Antrian LPG -->
+<div id="modal-queue-exemptions" class="modal-backdrop" role="presentation">
+  <div class="modal-dialog queue-exemptions-dialog" role="dialog" aria-modal="true" aria-labelledby="queue-exemptions-title">
+    <div class="modal-header">
+      <h3 id="queue-exemptions-title" class="modal-title">Pengecualian Antrian LPG 3kg</h3>
+      <button class="modal-close" type="button" aria-label="Tutup" onclick="closeModal('modal-queue-exemptions')">&times;</button>
+    </div>
+    <div class="modal-body queue-exemptions-body">
+      <div class="toolbar queue-exemptions-toolbar">
+        <p style="font-size: 13px; color: var(--text-muted);">Anggota pada daftar ini tidak dimasukkan ke antrian yang digenerate. Generate ulang hanya mengubah antrian yang belum diambil dan belum memiliki data MAP pada batch terakhir.</p>
+        <div class="queue-exemptions-actions">
+          <button class="btn btn-outline" type="button" onclick="copyQueueExemptionsToWhatsApp()">Copy Data WA</button>
+          <button id="regenerate-last-batch-queue-button" class="btn btn-outline" type="button" onclick="regenerateLastBatchQueue()">Generate Ulang Antrian</button>
+          <button class="btn btn-primary" type="button" onclick="openQueueExemptionForm()">+ Tambah Data</button>
+        </div>
+      </div>
+      <div class="table-container">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>No</th>
+              <th>ID</th>
+              <th>Nama Lengkap</th>
+              <th>RT/RW</th>
+              <th>Alasan tidak membeli LPG 3kg</th>
+              <th>Aksi</th>
+            </tr>
+          </thead>
+          <tbody id="queue-exemptions-table-body" aria-live="polite">
+            <tr><td colspan="6" style="text-align: center; padding: 24px; color: var(--text-muted);">Memuat daftar pengecualian...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="modal-queue-exemption-form" class="modal-backdrop queue-exemption-form-modal" role="presentation">
+  <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="queue-exemption-form-title">
+    <div class="modal-header">
+      <h3 id="queue-exemption-form-title" class="modal-title">Tambah Pengecualian Antrian</h3>
+      <button class="modal-close" type="button" aria-label="Tutup" onclick="closeModal('modal-queue-exemption-form')">&times;</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="queue-exemption-original-member-id">
+      <div class="form-group">
+        <label class="form-label" for="queue-exemption-member-search">Anggota:*</label>
+        <div class="member-combobox">
+          <input id="queue-exemption-member-search" class="input-text" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="queue-exemption-member-options" autocomplete="off" placeholder="Cari nama atau NIK anggota..." onkeydown="if(event.key==='Enter') event.preventDefault()">
+          <div id="queue-exemption-member-options" class="member-combobox-options" role="listbox" hidden></div>
+          <div id="queue-exemption-member-selection" class="member-combobox-status" aria-live="polite"></div>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="queue-exemption-reason">Alasan tidak membeli LPG 3kg:*</label>
+        <textarea id="queue-exemption-reason" class="input-text" style="width: 100%; min-height: 100px; resize: vertical;" maxlength="500" required></textarea>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" type="button" onclick="closeModal('modal-queue-exemption-form')">Batal</button>
+      <button id="save-queue-exemption-button" class="btn btn-primary" type="button" onclick="saveQueueExemption()">Simpan</button>
     </div>
   </div>
 </div>

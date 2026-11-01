@@ -897,6 +897,174 @@ function confirmPickupAndPaymentLocked_(params) {
   };
 }
 
+function cancelPickupAndPayment(queueId, sessionToken) {
+  requireSalesImportSession(sessionToken);
+  const cleanQueueId = String(queueId || "").trim();
+  if (!cleanQueueId) throw new Error("ID Antrian wajib disertakan.");
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) {
+    return { success: false, message: "Transaksi sedang diproses. Coba kembali beberapa saat lagi." };
+  }
+  try {
+    const db = getDatabase();
+    const queueSheet = db.getSheetByName(CONFIG.SHEETS.ANTRIAN_DISTRIBUSI);
+    const transactionSheet = db.getSheetByName(CONFIG.SHEETS.TRANSAKSI_PENJUALAN);
+    const batchSheet = db.getSheetByName(CONFIG.SHEETS.BATCH_PENGIRIMAN);
+    const memberSheet = db.getSheetByName(CONFIG.SHEETS.ANGGOTA);
+    if (!queueSheet || !transactionSheet || !batchSheet || !memberSheet) {
+      throw new Error("Sheet antrian, transaksi, batch, atau anggota tidak ditemukan.");
+    }
+
+    const queueValues = queueSheet.getDataRange().getValues();
+    let queueRowIndex = -1;
+    let queue = null;
+    for (let i = 1; i < queueValues.length; i++) {
+      if (String(queueValues[i][0] || "").trim() === cleanQueueId) {
+        queueRowIndex = i + 1;
+        queue = queueValues[i];
+        break;
+      }
+    }
+    if (!queue) throw new Error("Antrian " + cleanQueueId + " tidak ditemukan.");
+    if (String(queue[5] || "").trim() !== "SUDAH_DIAMBIL") {
+      throw new Error("Hanya antrian berstatus SUDAH_DIAMBIL yang dapat dibatalkan.");
+    }
+
+    const transactionValues = transactionSheet.getDataRange().getValues();
+    const matchingTransactions = [];
+    for (let i = 1; i < transactionValues.length; i++) {
+      if (String(transactionValues[i][1] || "").trim() === cleanQueueId) {
+        matchingTransactions.push({ row: transactionValues[i], rowIndex: i + 1 });
+      }
+    }
+    if (matchingTransactions.length !== 1) {
+      throw new Error(
+        matchingTransactions.length
+          ? "Pembatalan dihentikan karena ditemukan lebih dari satu transaksi untuk antrian ini."
+          : "Transaksi pengambilan tidak ditemukan; data tidak diubah."
+      );
+    }
+
+    const transaction = matchingTransactions[0];
+    const batchId = String(queue[1] || "").trim();
+    const memberId = String(transaction.row[3] || "").trim();
+    const transactionBatchId = String(transaction.row[2] || "").trim();
+    const quantity = Number(transaction.row[5]);
+    const transactionTime = getPickupTransactionTimeText_(transaction.row[4]);
+    if (!batchId || transactionBatchId !== batchId) {
+      throw new Error("Batch transaksi tidak sesuai dengan batch antrian; data tidak diubah.");
+    }
+    if (!memberId || !Number.isInteger(quantity) || quantity <= 0 || !transactionTime) {
+      throw new Error("Data transaksi pengambilan tidak lengkap atau tidak valid; data tidak diubah.");
+    }
+
+    const batchValues = batchSheet.getDataRange().getValues();
+    let batchRowIndex = -1;
+    let batch = null;
+    for (let i = 1; i < batchValues.length; i++) {
+      if (String(batchValues[i][0] || "").trim() === batchId) {
+        batchRowIndex = i + 1;
+        batch = batchValues[i];
+        break;
+      }
+    }
+    if (!batch) throw new Error("Batch " + batchId + " tidak ditemukan; data tidak diubah.");
+    const totalStock = Number(batch[4]);
+    const currentTaken = Number(batch[5]);
+    if (!Number.isFinite(totalStock) || !Number.isFinite(currentTaken) ||
+        currentTaken < quantity || totalStock < currentTaken) {
+      throw new Error("Data stok batch tidak konsisten; pembatalan dihentikan tanpa mengubah data.");
+    }
+
+    const memberValues = memberSheet.getDataRange().getValues();
+    let memberRowIndex = -1;
+    let member = null;
+    for (let i = 1; i < memberValues.length; i++) {
+      if (String(memberValues[i][0] || "").trim() === memberId) {
+        memberRowIndex = i + 1;
+        member = memberValues[i];
+        break;
+      }
+    }
+    if (!member) throw new Error("Anggota pembeli transaksi tidak ditemukan; data tidak diubah.");
+    const currentCumulative = Number(member[7] || 0);
+    const currentMemberMonth = Number(member[8] || 0);
+    if (!Number.isFinite(currentCumulative) || currentCumulative < quantity ||
+        !Number.isFinite(currentMemberMonth) || currentMemberMonth < 0) {
+      throw new Error("Rekap pembelian anggota tidak konsisten; pembatalan dihentikan tanpa mengubah data.");
+    }
+
+    const remainingTaken = currentTaken - quantity;
+    const remainingStock = totalStock - remainingTaken;
+    const batchStatus = totalStock === 0
+      ? "DRAFT"
+      : remainingTaken === 0
+        ? "ANTRIAN_SIAP"
+        : remainingStock === 0
+          ? "SELESAI"
+          : "DISTRIBUSI_BERJALAN";
+    const currentMonth = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM");
+    const remainingMemberMonth = transactionTime.slice(0, 7) === currentMonth
+      ? Math.max(0, currentMemberMonth - quantity)
+      : currentMemberMonth;
+
+    let latestPurchaseTime = getPickupTransactionTimeText_(member[9]);
+    if (latestPurchaseTime && latestPurchaseTime <= transactionTime) {
+      latestPurchaseTime = "";
+      transactionValues.forEach(function (row, index) {
+        if (index + 1 === transaction.rowIndex || String(row[3] || "").trim() !== memberId) return;
+        const timeText = getPickupTransactionTimeText_(row[4]);
+        if (timeText && timeText > latestPurchaseTime) latestPurchaseTime = timeText;
+      });
+    }
+
+    const statusNote = "Pengambilan dibatalkan oleh admin pada " +
+      Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss") +
+      "; transaksi " + String(transaction.row[0] || "").trim() + " dihapus.";
+    const previousQueueNote = String(queue[6] || "").trim();
+
+    batchSheet.getRange(batchRowIndex, 6, 1, 3).setValues([[
+      remainingTaken,
+      remainingStock,
+      batchStatus
+    ]]);
+    memberSheet.getRange(memberRowIndex, 8, 1, 3).setValues([[
+      currentCumulative - quantity,
+      remainingMemberMonth,
+      latestPurchaseTime
+    ]]);
+    queueSheet.getRange(queueRowIndex, 6, 1, 2).setValues([[
+      "MENUNGGU",
+      previousQueueNote ? previousQueueNote + "\n" + statusNote : statusNote
+    ]]);
+    queueSheet.getRange(queueRowIndex, 9).setValue("");
+    transactionSheet.deleteRow(transaction.rowIndex);
+
+    return {
+      success: true,
+      message: "Pengambilan dibatalkan. Transaksi dihapus dan stok serta rekap pembelian dikoreksi.",
+      queueId: cleanQueueId,
+      batchId: batchId,
+      memberId: memberId
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function getPickupTransactionTimeText_(value) {
+  if (!value) return "";
+  if (value instanceof Date && !isNaN(value.getTime())) {
+    return Utilities.formatDate(value, "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
+  }
+  const text = String(value).trim();
+  const match = text.match(/^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}(?::\d{2})?))?/);
+  if (match) return match[1] + " " + (match[2] || "00:00:00");
+  const parsed = new Date(value);
+  return isNaN(parsed.getTime()) ? "" : Utilities.formatDate(parsed, "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
+}
+
 /**
  * Mengambil riwayat transaksi terbaru
  */
