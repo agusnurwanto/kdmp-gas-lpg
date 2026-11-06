@@ -4,16 +4,30 @@
 const PRODUCT_TYPE_GOODS = "BARANG";
 const PRODUCT_TYPE_SERVICE = "LAYANAN";
 const PRODUCT_SHEET_HEADERS = {
-  PRODUK: ["id_produk", "nama_produk", "kategori", "tipe_produk", "satuan", "harga_jual", "stok", "status_aktif", "dibuat_pada", "diperbarui_pada"],
+  PRODUK: ["id_produk", "nama_produk", "kategori", "tipe_produk", "satuan", "harga_jual", "stok", "status_aktif", "dibuat_pada", "diperbarui_pada", "bisa_dipesan", "maks_pesanan"],
   BARANG_MASUK: ["id_barang_masuk", "id_produk", "nama_produk", "tgl_waktu", "jumlah", "harga_beli_satuan", "total_beli", "pemasok", "catatan", "petugas"],
-  TRANSAKSI_PRODUK: ["id_transaksi", "tgl_waktu", "id_produk", "nama_produk", "tipe_produk", "jumlah", "harga_satuan", "total_bayar", "metode_bayar", "nama_pembeli", "petugas", "jenis_pembeli", "id_anggota"]
+  TRANSAKSI_PRODUK: ["id_transaksi", "tgl_waktu", "id_produk", "nama_produk", "tipe_produk", "jumlah", "harga_satuan", "total_bayar", "metode_bayar", "nama_pembeli", "petugas", "jenis_pembeli", "id_anggota"],
+  PESANAN_PRODUK: ["id_pesanan", "id_produk", "nama_produk", "id_anggota", "nama_anggota", "jumlah", "satuan", "dibuat_pada", "diperbarui_pada", "alamat_anggota", "status_pesanan", "cara_pengambilan", "keterangan", "id_transaksi"]
 };
 
-function requireProductAuthorization_(credentials) {
-  const data = typeof credentials === "string" ? { sessionToken: credentials } : (credentials || {});
-  if (!validateSession(data.sessionToken) && !validateApiKey(data.apiKey)) {
-    throw new Error("Unauthorized: Sesi admin atau API Key tidak valid.");
+function ensureProductOrderMetadata_(sheet) {
+  const headers = PRODUCT_SHEET_HEADERS.PRODUK;
+  const current = sheet.getRange(1, 1, 1, headers.length).getValues()[0];
+  if (headers.slice(0, 10).some(function (header, index) {
+    return String(current[index] || "").trim() !== header;
+  })) {
+    throw new Error("Header sheet PRODUK tidak sesuai. Periksa 10 kolom katalog lama tanpa mengubah data.");
   }
+  const appended = current.slice(10, 12).map(function (header) { return String(header || "").trim(); });
+  if (!appended[0] && !appended[1]) {
+    sheet.getRange(1, 11, 1, 2).setValues([headers.slice(10)]).setFontWeight("bold");
+  } else if (appended[0] !== headers[10] || appended[1] !== headers[11]) {
+    throw new Error("Kolom pemesanan sheet PRODUK tidak sesuai. Pulihkan header bisa_dipesan dan maks_pesanan tanpa mengubah data.");
+  }
+}
+
+function requireProductAuthorization_(credentials) {
+  requireAdminAuthorization_(credentials);
 }
 
 function getProductSheets_() {
@@ -22,15 +36,16 @@ function getProductSheets_() {
   const stockIn = db.getSheetByName(CONFIG.SHEETS.BARANG_MASUK);
   const sales = db.getSheetByName(CONFIG.SHEETS.TRANSAKSI_PRODUK);
   if (!products || !stockIn || !sales) {
-    throw new Error("Sheet produk belum tersedia. Jalankan setupDatabase() terlebih dahulu.");
+    throw new Error("Sheet produk belum tersedia. Jalankan setupDatabase_() terlebih dahulu.");
   }
+  ensureProductOrderMetadata_(products);
   [
-    { sheet: products, name: CONFIG.SHEETS.PRODUK, headers: PRODUCT_SHEET_HEADERS.PRODUK },
+    { sheet: products, name: CONFIG.SHEETS.PRODUK, headers: PRODUCT_SHEET_HEADERS.PRODUK.slice(0, 10) },
     { sheet: stockIn, name: CONFIG.SHEETS.BARANG_MASUK, headers: PRODUCT_SHEET_HEADERS.BARANG_MASUK }
   ].forEach(function (entry) {
     const actual = entry.sheet.getRange(1, 1, 1, entry.headers.length).getValues()[0];
     if (entry.headers.some(function (header, index) { return String(actual[index] || "").trim() !== header; })) {
-      throw new Error("Header sheet " + entry.name + " tidak sesuai. Jalankan setupDatabase() atau pulihkan struktur sheet yang benar.");
+      throw new Error("Header sheet " + entry.name + " tidak sesuai. Jalankan setupDatabase_() atau pulihkan struktur sheet yang benar.");
     }
   });
   const salesHeaders = PRODUCT_SHEET_HEADERS.TRANSAKSI_PRODUK;
@@ -60,6 +75,14 @@ function productPositiveInteger_(value, label, allowZero) {
     throw new Error(label + (allowZero ? " harus berupa bilangan bulat nol atau lebih." : " harus berupa bilangan bulat lebih dari nol."));
   }
   return number;
+}
+
+function productMaximumOrder_(value) {
+  return productPositiveInteger_(
+    value === "" || value === null || value === undefined ? 1 : value,
+    "Maksimal pesanan produk",
+    false
+  );
 }
 
 function productCurrentStock_(value) {
@@ -103,6 +126,8 @@ function getProductManagementData(credentials) {
       harga_jual: Number(row[5] || 0),
       stok: productCurrentStock_(row[6]),
       status_aktif: String(row[7] || "AKTIF"),
+      bisa_dipesan: row[10] === true || String(row[10] || "").toUpperCase() === "TRUE",
+      maks_pesanan: productMaximumOrder_(row[11]),
       diperbarui_pada: productDateString_(row[9])
     });
   }
@@ -156,6 +181,470 @@ function getProductManagementData(credentials) {
   };
 }
 
+function getPublicProductOrderSheet_() {
+  const db = getDatabase();
+  let sheet = db.getSheetByName(CONFIG.SHEETS.PESANAN_PRODUK);
+  if (!sheet) {
+    sheet = db.insertSheet(CONFIG.SHEETS.PESANAN_PRODUK);
+    sheet.getRange(1, 1, 1, PRODUCT_SHEET_HEADERS.PESANAN_PRODUK.length)
+      .setValues([PRODUCT_SHEET_HEADERS.PESANAN_PRODUK])
+      .setFontWeight("bold").setBackground("#C2410C").setFontColor("#FFFFFF");
+    sheet.setFrozenRows(1);
+  }
+  const expected = PRODUCT_SHEET_HEADERS.PESANAN_PRODUK;
+  const legacyHeaders = expected.slice(0, 9);
+  const actual = sheet.getRange(1, 1, 1, expected.length).getValues()[0];
+  if (legacyHeaders.some(function (header, index) { return String(actual[index] || "").trim() !== header; })) {
+    throw new Error("Header sheet PESANAN_PRODUK tidak sesuai. Pulihkan struktur sheet pesanan tanpa mengubah data.");
+  }
+  const appendedHeaders = actual.slice(9).map(function (header) { return String(header || "").trim(); });
+  if (appendedHeaders.every(function (header) { return !header; })) {
+    sheet.getRange(1, 10, 1, 5).setValues([expected.slice(9)]).setFontWeight("bold");
+    const lastRow = sheet.getLastRow();
+    if (lastRow > 1) {
+      const defaults = sheet.getRange(2, 10, lastRow - 1, 5).getValues();
+      const memberSheet = getDatabase().getSheetByName(CONFIG.SHEETS.ANGGOTA);
+      if (!memberSheet) throw new Error("Sheet ANGGOTA belum tersedia untuk migrasi alamat pesanan.");
+      const memberRows = memberSheet.getDataRange().getValues();
+      const orderRows = sheet.getRange(2, 1, lastRow - 1, 9).getValues();
+      const membersById = Object.create(null);
+      memberRows.slice(1).forEach(function (row) {
+        membersById[String(row[0] || "")] = String(row[4] || "");
+      });
+      defaults.forEach(function (row, index) {
+        const order = orderRows[index];
+        row[0] = membersById[String(order[3] || "")] || "";
+        row[1] = "PESAN";
+        row[2] = "AMBIL_SENDIRI";
+      });
+      sheet.getRange(2, 10, defaults.length, 5).setValues(defaults);
+    }
+  } else if (appendedHeaders.some(function (header, index) { return header !== expected[index + 9]; })) {
+    throw new Error("Kolom tambahan sheet PESANAN_PRODUK tidak sesuai. Pulihkan header tanpa mengubah data pesanan.");
+  }
+  return sheet;
+}
+
+function getPublicProductOrderData(productId, options) {
+  options = options || {};
+  if (options.sessionToken && !validateSession(options.sessionToken)) {
+    throw new Error("Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.");
+  }
+  const isAdminRequest = Boolean(options.sessionToken && validateSession(options.sessionToken));
+  if (options.includeCompleted && !isAdminRequest) {
+    throw new Error("Unauthorized: sesi admin diperlukan untuk melihat pesanan selesai.");
+  }
+  const sheets = getProductSheets_();
+  const products = sheets.products.getDataRange().getValues().slice(1).filter(function (row) {
+    return row[0] && (row[10] === true || String(row[10] || "").toUpperCase() === "TRUE") &&
+      String(row[7] || "AKTIF").toUpperCase() === "AKTIF";
+  }).map(function (row) {
+    return {
+      id_produk: String(row[0]),
+      nama_produk: String(row[1] || ""),
+      satuan: String(row[4] || "pcs"),
+      harga_jual: Number(row[5] || 0),
+      tipe_produk: String(row[3] || PRODUCT_TYPE_GOODS),
+      stok: productCurrentStock_(row[6]),
+      maks_pesanan: productMaximumOrder_(row[11])
+    };
+  }).sort(function (a, b) {
+    return a.nama_produk.localeCompare(b.nama_produk, "id") || a.id_produk.localeCompare(b.id_produk);
+  });
+  const selectedProduct = products.find(function (product) { return product.id_produk === String(productId || ""); }) || products[0] || null;
+  const members = getAllMembers_({ status: "AKTIF" }).map(function (member) {
+    return { id_anggota: member.id_anggota, nama_lengkap: member.nama_lengkap, rt_rw: member.rt_rw };
+  });
+  const orderSheet = getPublicProductOrderSheet_();
+  const rows = selectedProduct ? orderSheet.getDataRange().getValues().slice(1) : [];
+  const statusFilter = options.includeCompleted && isAdminRequest;
+  const orders = rows.map(function (row, index) {
+    return { row: row, rowIndex: index + 2 };
+  }).filter(function (entry) {
+    return String(entry.row[1] || "") === (selectedProduct && selectedProduct.id_produk) &&
+      (statusFilter || String(entry.row[10] || "PESAN") !== "SELESAI");
+  }).map(function (entry) {
+    const row = entry.row;
+    const orderDate = row[7] instanceof Date ? row[7].getTime() : new Date(row[7]).getTime();
+    return {
+      id_pesanan: isAdminRequest ? String(row[0] || "") : "",
+      nama_anggota: String(row[4] || ""),
+      alamat_anggota: String(row[9] || ""),
+      jumlah: productPositiveInteger_(row[5], "Jumlah pesanan tersimpan", false),
+      satuan: String(row[6] || selectedProduct.satuan),
+      dibuat_pada: productDateString_(row[7]),
+      status_pesanan: String(row[10] || "PESAN"),
+      cara_pengambilan: String(row[11] || "AMBIL_SENDIRI"),
+      keterangan: String(row[12] || ""),
+      id_transaksi: isAdminRequest ? String(row[13] || "") : "",
+      _sort_date: isNaN(orderDate) ? 0 : orderDate,
+      _row_index: entry.rowIndex
+    };
+  }).sort(function (a, b) {
+    return a._sort_date - b._sort_date || a._row_index - b._row_index;
+  });
+  const totalPesanan = orders.reduce(function (total, order) {
+    const next = total + order.jumlah;
+    if (!Number.isSafeInteger(next)) throw new Error("Total pesanan produk melebihi batas yang didukung.");
+    return next;
+  }, 0);
+  return {
+    success: true,
+    products: products,
+    members: members,
+    selectedProduct: selectedProduct,
+    orders: orders,
+    total_pesanan: totalPesanan,
+    is_admin: isAdminRequest,
+    include_completed: Boolean(options.includeCompleted && isAdminRequest)
+  };
+}
+
+function getPublicProductPurchaseReport(productId) {
+  const sheets = getProductSheets_();
+  const orderSheet = getPublicProductOrderSheet_();
+  const membersById = Object.create(null);
+  getAllMembers_({}).forEach(function (member) {
+    membersById[member.id_anggota] = member;
+  });
+  const orderRows = orderSheet.getDataRange().getValues().slice(1);
+  const purchasedProductIds = Object.create(null);
+  orderRows.forEach(function (row) {
+    const status = String(row[10] || "PESAN").trim().toUpperCase();
+    if (["SUDAH_DIAMBIL", "SELESAI"].indexOf(status) !== -1) {
+      purchasedProductIds[String(row[1] || "")] = true;
+    }
+  });
+  const products = sheets.products.getDataRange().getValues().slice(1).filter(function (row) {
+    if (!row[0]) return false;
+    const productId = String(row[0]);
+    const isCurrentlyOrderable = (row[10] === true || String(row[10] || "").toUpperCase() === "TRUE") &&
+      String(row[7] || "AKTIF").toUpperCase() === "AKTIF";
+    return isCurrentlyOrderable || purchasedProductIds[productId];
+  }).map(function (row) {
+    return {
+      id_produk: String(row[0]),
+      nama_produk: String(row[1] || ""),
+      satuan: String(row[4] || "pcs")
+    };
+  }).sort(function (a, b) {
+    return a.nama_produk.localeCompare(b.nama_produk, "id") || a.id_produk.localeCompare(b.id_produk);
+  });
+  const requestedProductId = String(productId || "").trim();
+  const selectedProduct = requestedProductId
+    ? products.find(function (product) { return product.id_produk === requestedProductId; }) || null
+    : products[0] || null;
+  if (requestedProductId && !selectedProduct) {
+    throw new Error("Produk tidak tersedia pada laporan publik.");
+  }
+
+  const buyersByKey = Object.create(null);
+  const totalsByUnit = Object.create(null);
+  let totalTransactions = 0;
+  const rows = selectedProduct ? orderRows : [];
+  rows.forEach(function (row, index) {
+    const status = String(row[10] || "PESAN").trim().toUpperCase();
+    if (String(row[1] || "") !== selectedProduct.id_produk ||
+        ["SUDAH_DIAMBIL", "SELESAI"].indexOf(status) === -1) return;
+
+    const memberId = String(row[3] || "").trim();
+    const memberName = String(row[4] || "").trim();
+    if (!memberName) throw new Error("Nama pemesan pada pesanan produk tersimpan kosong.");
+    const buyerKey = memberId || "ORDER-" + index;
+    const quantity = productPositiveInteger_(row[5], "Jumlah pesanan tersimpan", false);
+    const unit = String(row[6] || selectedProduct.satuan);
+    const buyer = buyersByKey[buyerKey] || (buyersByKey[buyerKey] = {
+      nama_pemesan: memberName,
+      id_anggota: memberId,
+      rt_rw: membersById[memberId] ? membersById[memberId].rt_rw : "",
+      jumlah_transaksi: 0,
+      jumlah_per_satuan: Object.create(null)
+    });
+
+    buyer.jumlah_transaksi++;
+    buyer.jumlah_per_satuan[unit] = (buyer.jumlah_per_satuan[unit] || 0) + quantity;
+    totalsByUnit[unit] = (totalsByUnit[unit] || 0) + quantity;
+    totalTransactions++;
+    if (!Number.isSafeInteger(buyer.jumlah_per_satuan[unit]) ||
+        !Number.isSafeInteger(totalsByUnit[unit]) ||
+        !Number.isSafeInteger(totalTransactions)) {
+      throw new Error("Agregat pembelian produk melebihi batas yang didukung.");
+    }
+  });
+
+  const buyers = Object.keys(buyersByKey).map(function (key) {
+    return buyersByKey[key];
+  }).sort(function (a, b) {
+    return a.nama_pemesan.localeCompare(b.nama_pemesan, "id");
+  });
+  return {
+    success: true,
+    products: products,
+    selectedProduct: selectedProduct,
+    total_pembeli: buyers.length,
+    total_transaksi: totalTransactions,
+    total_per_satuan: totalsByUnit,
+    pembeli: buyers
+  };
+}
+
+function submitPublicProductOrder(data) {
+  data = data || {};
+  const productId = String(data.id_produk || "").trim();
+  const memberId = String(data.id_anggota || "").trim();
+  const quantity = productPositiveInteger_(data.jumlah, "Jumlah pesanan", false);
+  const pickupMethod = String(data.cara_pengambilan || "").trim().toUpperCase();
+  const note = productText_(data.keterangan || "", "Keterangan", false);
+  if (!productId) throw new Error("Pilih produk yang akan dipesan.");
+  if (!memberId) throw new Error("Pilih anggota pemesan.");
+  if (["DIKIRIM", "AMBIL_SENDIRI"].indexOf(pickupMethod) === -1) {
+    throw new Error("Cara pengambilan harus DIKIRIM atau AMBIL_SENDIRI.");
+  }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) throw new Error("Pesanan sedang diproses. Coba kembali beberapa saat lagi.");
+  try {
+    const sheets = getProductSheets_();
+    const product = findProductRow_(sheets, productId).row;
+    if (String(product[7] || "AKTIF").toUpperCase() !== "AKTIF" ||
+        !(product[10] === true || String(product[10] || "").toUpperCase() === "TRUE")) {
+      throw new Error("Produk ini sedang tidak menerima pesanan.");
+    }
+    const maxOrder = productMaximumOrder_(product[11]);
+    if (quantity > maxOrder) {
+      throw new Error("Jumlah pesanan maksimal untuk produk ini adalah " + maxOrder + " " + String(product[4] || "pcs") + ".");
+    }
+
+    const memberSheet = getDatabase().getSheetByName(CONFIG.SHEETS.ANGGOTA);
+    if (!memberSheet) throw new Error("Sheet ANGGOTA belum tersedia.");
+    const memberRows = memberSheet.getDataRange().getValues();
+    const member = memberRows.slice(1).find(function (row) {
+      return String(row[0] || "").trim() === memberId && String(row[6] || "AKTIF").toUpperCase() === "AKTIF";
+    });
+    if (!member) throw new Error("Anggota aktif yang dipilih tidak ditemukan.");
+    const memberName = productText_(member[3], "Nama anggota", true);
+    const memberAddress = productText_(member[4] || "", "Alamat anggota", false);
+    const sheet = getPublicProductOrderSheet_();
+    const values = sheet.getDataRange().getValues();
+    const existingIndex = values.findIndex(function (row, index) {
+      return index > 0 && String(row[1] || "") === productId && String(row[3] || "") === memberId &&
+        String(row[10] || "PESAN") === "PESAN";
+    });
+    const now = new Date();
+    if (existingIndex > 0) {
+      const current = values[existingIndex];
+      sheet.getRange(existingIndex + 1, 2, 1, 13).setValues([[
+        productId, String(product[1] || ""), memberId, memberName, quantity,
+        String(product[4] || "pcs"), current[7] || now, now, memberAddress,
+        "PESAN", pickupMethod, note, ""
+      ]]);
+      return { success: true, message: "Pesanan Anda berhasil diperbarui." };
+    }
+
+    const orderId = "ORD-" + Utilities.getUuid().replace(/-/g, "").slice(0, 12).toUpperCase();
+    sheet.appendRow([
+      orderId, productId, String(product[1] || ""), memberId, memberName,
+      quantity, String(product[4] || "pcs"), now, now, memberAddress,
+      "PESAN", pickupMethod, note, ""
+    ]);
+    return { success: true, message: "Pesanan berhasil disimpan." };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function createOrderProductSale_(sheets, order, product, unitPrice, paymentMethod) {
+  const type = String(product[3] || "");
+  if ([PRODUCT_TYPE_GOODS, PRODUCT_TYPE_SERVICE].indexOf(type) === -1) {
+    throw new Error("Tipe produk pada katalog tidak valid.");
+  }
+  if (String(product[7] || "AKTIF").toUpperCase() !== "AKTIF") {
+    throw new Error("Produk nonaktif tidak dapat dicatat sebagai penjualan.");
+  }
+  const quantity = productPositiveInteger_(order[5], "Jumlah pesanan", false);
+  const price = productPositiveInteger_(unitPrice, "Harga jual per satuan", false);
+  const total = quantity * price;
+  if (!Number.isSafeInteger(total)) throw new Error("Total pembayaran melebihi batas yang didukung.");
+  if (["TUNAI", "QRIS", "TRANSFER"].indexOf(paymentMethod) === -1) {
+    throw new Error("Metode pembayaran tidak valid.");
+  }
+  const oldStock = productCurrentStock_(product[6]);
+  if (type === PRODUCT_TYPE_GOODS && oldStock < quantity) {
+    throw new Error("Stok tidak mencukupi. Stok tersedia: " + oldStock + ".");
+  }
+  const buyer = getProductBuyer_("ANGGOTA", order[3], "");
+  const now = new Date();
+  const transactionId = "SALE-" + Utilities.getUuid().replace(/-/g, "").slice(0, 12).toUpperCase();
+  const productRow = findProductRow_(sheets, order[1]);
+  const newStock = type === PRODUCT_TYPE_GOODS ? oldStock - quantity : oldStock;
+  const transactionRow = [
+    transactionId, now, String(order[1]), String(product[1]), type, quantity, price, total,
+    paymentMethod, buyer.nama, productText_("Admin - Pesanan Produk", "Petugas", true), buyer.jenis, buyer.id_anggota
+  ];
+  try {
+    if (type === PRODUCT_TYPE_GOODS) {
+      sheets.products.getRange(productRow.index + 1, 7).setValue(newStock);
+      sheets.products.getRange(productRow.index + 1, 10).setValue(now);
+    }
+    sheets.sales.appendRow(transactionRow);
+  } catch (error) {
+    try {
+      if (type === PRODUCT_TYPE_GOODS) {
+        sheets.products.getRange(productRow.index + 1, 7).setValue(oldStock);
+        sheets.products.getRange(productRow.index + 1, 10).setValue(product[9] || "");
+      }
+      const lastRow = sheets.sales.getLastRow();
+      if (lastRow > 1 && String(sheets.sales.getRange(lastRow, 1).getValue()) === transactionId) {
+        sheets.sales.deleteRow(lastRow);
+      }
+    } catch (rollbackError) {
+      throw new Error("Transaksi pesanan gagal dan pemulihan stok juga gagal: " + rollbackError.message);
+    }
+    throw new Error("Transaksi pesanan gagal; stok tidak berubah. " + error.message);
+  }
+  return transactionId;
+}
+
+function rollbackOrderProductSale_(sheets, transactionId) {
+  const history = findProductHistoryRow_(sheets.sales, transactionId, "Transaksi penjualan pesanan");
+  const row = history.row;
+  const changes = String(row[4]) === PRODUCT_TYPE_GOODS
+    ? prepareProductStockChanges_(sheets, (function () {
+      const delta = Object.create(null);
+      delta[String(row[2])] = productPositiveInteger_(row[5], "Jumlah transaksi", false);
+      return delta;
+    })())
+    : [];
+  if (changes.length) writeProductStockChanges_(sheets, changes, true);
+  try {
+    sheets.sales.deleteRow(history.index + 1);
+  } catch (error) {
+    if (changes.length) writeProductStockChanges_(sheets, changes, false);
+    throw new Error("Transaksi pesanan tidak dapat dipulihkan: " + error.message);
+  }
+}
+
+function updateOrderProductSaleQuantity_(sheets, order, newQuantity) {
+  const history = findProductHistoryRow_(sheets.sales, String(order[13] || ""), "Transaksi penjualan pesanan");
+  const row = history.row;
+  if (String(row[2] || "") !== String(order[1]) || String(row[12] || "") !== String(order[3])) {
+    throw new Error("Transaksi penjualan tidak cocok dengan pesanan ini.");
+  }
+  const oldQuantity = productPositiveInteger_(row[5], "Jumlah transaksi lama", false);
+  const quantity = productPositiveInteger_(newQuantity, "Jumlah pesanan", false);
+  const unitPrice = productPositiveInteger_(row[6], "Harga transaksi", false);
+  const total = quantity * unitPrice;
+  if (!Number.isSafeInteger(total)) throw new Error("Total pembayaran melebihi batas yang didukung.");
+  const deltas = Object.create(null);
+  if (String(row[4]) === PRODUCT_TYPE_GOODS) {
+    deltas[String(row[2])] = oldQuantity - quantity;
+  }
+  const changes = prepareProductStockChanges_(sheets, deltas);
+  if (changes.length) writeProductStockChanges_(sheets, changes, true);
+  const updatedRow = row.slice();
+  updatedRow[5] = quantity;
+  updatedRow[7] = total;
+  try {
+    sheets.sales.getRange(history.index + 1, 1, 1, updatedRow.length).setValues([updatedRow]);
+  } catch (error) {
+    if (changes.length) writeProductStockChanges_(sheets, changes, false);
+    throw new Error("Transaksi penjualan gagal diperbarui." + (changes.length ? " Stok dipulihkan." : "") + " " + error.message);
+  }
+  return { rowIndex: history.index + 1, oldRow: row, stockChanges: changes };
+}
+
+function rollbackOrderProductSaleQuantity_(sheets, update) {
+  try {
+    sheets.sales.getRange(update.rowIndex, 1, 1, update.oldRow.length).setValues([update.oldRow]);
+    if (update.stockChanges.length) writeProductStockChanges_(sheets, update.stockChanges, false);
+  } catch (error) {
+    throw new Error("Pemulihan perubahan jumlah penjualan pesanan gagal: " + error.message);
+  }
+}
+
+function updatePublicProductOrder(data) {
+  data = data || {};
+  requireProductAuthorization_(data);
+  const orderId = String(data.id_pesanan || "").trim();
+  if (!orderId) throw new Error("ID pesanan wajib disertakan.");
+  const hasQuantity = data.jumlah !== undefined;
+  const quantity = hasQuantity ? productPositiveInteger_(data.jumlah, "Jumlah pesanan", false) : null;
+  const targetStatus = data.status_pesanan === undefined
+    ? ""
+    : String(data.status_pesanan || "").trim().toUpperCase();
+  if (targetStatus && ["PESAN", "SUDAH_DIAMBIL", "SELESAI"].indexOf(targetStatus) === -1) {
+    throw new Error("Status pesanan tidak valid.");
+  }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) throw new Error("Pesanan sedang diproses. Coba kembali beberapa saat lagi.");
+  try {
+    const sheets = getProductSheets_();
+    const sheet = getPublicProductOrderSheet_();
+    const values = sheet.getDataRange().getValues();
+    const index = values.findIndex(function (row, rowIndex) {
+      return rowIndex > 0 && String(row[0] || "") === orderId;
+    });
+    if (index < 1) throw new Error("Pesanan tidak ditemukan.");
+    const order = values[index];
+    const currentStatus = String(order[10] || "PESAN");
+    const nextStatus = targetStatus || currentStatus;
+    const product = findProductRow_(sheets, String(order[1])).row;
+    let transactionId = String(order[13] || "");
+    if (nextStatus === "PESAN" && transactionId) {
+      throw new Error("Pesanan yang sudah diambil tidak dapat dikembalikan ke status PESAN karena transaksi penjualan sudah tercatat.");
+    }
+    if (nextStatus === "SELESAI" && !transactionId) {
+      throw new Error("Pesanan harus berstatus SUDAH_DIAMBIL sebelum dapat diselesaikan.");
+    }
+    const maxOrder = productMaximumOrder_(product[11]);
+    if (hasQuantity && quantity > maxOrder) {
+      throw new Error("Jumlah pesanan maksimal untuk produk ini adalah " + maxOrder + " " + String(product[4] || "pcs") + ".");
+    }
+    let saleQuantityUpdate = null;
+    if (hasQuantity && transactionId && quantity !== Number(order[5])) {
+      saleQuantityUpdate = updateOrderProductSaleQuantity_(sheets, order, quantity);
+    }
+
+    if (nextStatus === "SUDAH_DIAMBIL" && !transactionId) {
+      if (currentStatus === "SELESAI") throw new Error("Pesanan selesai tidak memiliki transaksi penjualan; status tidak dapat diubah menjadi diambil.");
+      const unitPrice = productPositiveInteger_(data.harga_satuan, "Harga jual per satuan", false);
+      const paymentMethod = String(data.metode_bayar || "").trim().toUpperCase();
+      const orderForSale = order.slice();
+      if (hasQuantity) orderForSale[5] = quantity;
+      transactionId = createOrderProductSale_(sheets, orderForSale, product, unitPrice, paymentMethod);
+    }
+
+    const updated = order.slice();
+    if (hasQuantity) updated[5] = quantity;
+    updated[10] = nextStatus;
+    updated[13] = transactionId;
+    updated[8] = new Date();
+    try {
+      sheet.getRange(index + 1, 1, 1, updated.length).setValues([updated]);
+    } catch (error) {
+      if (saleQuantityUpdate) {
+        try {
+          rollbackOrderProductSaleQuantity_(sheets, saleQuantityUpdate);
+        } catch (rollbackError) {
+          throw new Error("Pesanan gagal diperbarui dan penjualan tidak dapat dipulihkan: " + rollbackError.message);
+        }
+      }
+      if (transactionId && !order[13]) {
+        try {
+          rollbackOrderProductSale_(sheets, transactionId);
+        } catch (rollbackError) {
+          throw new Error("Pesanan gagal diperbarui dan transaksi penjualan tidak dapat dibatalkan: " + rollbackError.message);
+        }
+      }
+      throw new Error("Pesanan gagal diperbarui. " + error.message);
+    }
+    return { success: true, message: "Pesanan berhasil diperbarui.", status_pesanan: nextStatus };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function saveProduct(data) {
   data = data || {};
   requireProductAuthorization_(data);
@@ -169,6 +658,10 @@ function saveProduct(data) {
   const price = productPositiveInteger_(data.harga_jual, "Harga jual", false);
   const active = String(data.status_aktif || "AKTIF").toUpperCase();
   if (["AKTIF", "NONAKTIF"].indexOf(active) === -1) throw new Error("Status produk tidak valid.");
+  const orderEnabled = data.bisa_dipesan === true || String(data.bisa_dipesan || "").toLowerCase() === "true";
+  const maxOrder = data.maks_pesanan === null || data.maks_pesanan === undefined
+    ? 1
+    : productPositiveInteger_(data.maks_pesanan, "Maksimal pesanan", false);
 
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) throw new Error("Katalog sedang diproses. Coba kembali beberapa saat lagi.");
@@ -194,15 +687,14 @@ function saveProduct(data) {
       if (String(old[3]) !== type && (stock > 0 || hasProductHistory_(sheets, productId))) {
         throw new Error("Tipe produk tidak dapat diubah setelah memiliki stok atau riwayat transaksi.");
       }
-      sheet.getRange(index + 1, 2, 1, 7).setValues([[
-        name, category, type, unit, price, stock, active
-      ]]);
+      sheet.getRange(index + 1, 2, 1, 7).setValues([[name, category, type, unit, price, stock, active]]);
+      sheet.getRange(index + 1, 11, 1, 2).setValues([[orderEnabled, maxOrder]]);
       sheet.getRange(index + 1, 10).setValue(now);
       return { success: true, message: "Produk berhasil diperbarui.", id_produk: productId };
     }
 
     const newId = "PRD-" + Utilities.getUuid().replace(/-/g, "").slice(0, 12).toUpperCase();
-    sheet.appendRow([newId, name, category, type, unit, price, 0, active, now, now]);
+    sheet.appendRow([newId, name, category, type, unit, price, 0, active, now, now, orderEnabled, maxOrder]);
     return { success: true, message: "Produk berhasil ditambahkan ke katalog.", id_produk: newId };
   } finally {
     lock.releaseLock();
@@ -210,10 +702,13 @@ function saveProduct(data) {
 }
 
 function hasProductHistory_(sheets, productId) {
-  return [
+  const historySheets = [
     { sheet: sheets.stockIn, productColumn: 1 },
     { sheet: sheets.sales, productColumn: 2 }
-  ].some(function (entry) {
+  ];
+  const orderSheet = getDatabase().getSheetByName(CONFIG.SHEETS.PESANAN_PRODUK);
+  if (orderSheet) historySheets.push({ sheet: orderSheet, productColumn: 1 });
+  return historySheets.some(function (entry) {
     const values = entry.sheet.getDataRange().getValues();
     return values.slice(1).some(function (row) { return String(row[entry.productColumn] || "") === productId; });
   });

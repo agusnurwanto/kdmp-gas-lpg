@@ -118,7 +118,7 @@ function getSalesImportBatchVolumeStatus(units) {
   return { code: "SESUAI_TARGET", label: "Sesuai target 20–30" };
 }
 
-function prepareSalesImport(jsonText, fileName) {
+function prepareSalesImport_(jsonText, fileName) {
   if (!jsonText || String(jsonText).length > 1000000) {
     throw new Error("File JSON kosong atau terlalu besar (maksimal 1 MB).");
   }
@@ -266,7 +266,7 @@ function prepareSalesImport(jsonText, fileName) {
 
 function getSalesImportPreview(jsonText, fileName, sessionToken) {
   requireSalesImportSession(sessionToken);
-  const prepared = prepareSalesImport(jsonText, fileName);
+  const prepared = prepareSalesImport_(jsonText, fileName);
   const transactionSheet = getDatabase().getSheetByName(CONFIG.SHEETS.TRANSAKSI_PENJUALAN);
   const existingValues = transactionSheet.getDataRange().getValues();
   const existingIds = Object.create(null);
@@ -400,7 +400,7 @@ function ensureHistoricalSalesQueue_(db, transactionSheet, transactionRowIndex, 
 
 function importSalesFromJson(jsonText, fileName, unitPrice, mappingDecisions, sessionToken) {
   requireSalesImportSession(sessionToken);
-  const prepared = prepareSalesImport(jsonText, fileName);
+  const prepared = prepareSalesImport_(jsonText, fileName);
   const price = Number(unitPrice);
   if (!Number.isInteger(price) || price <= 0) {
     throw new Error("Harga per tabung wajib dikonfirmasi sebagai bilangan bulat positif.");
@@ -760,13 +760,11 @@ function deletePendingSalesImport(transactionId, sessionToken) {
 /**
  * Konfirmasi Pengambilan Gas & Pembayaran (1-Klik Kasir)
  * Mencatat transaksi riil dan memperbarui status antrian, stok batch, serta statistik anggota.
- * @param {Object} params - Parameter transaksi. Sertakan params.sessionToken jika dipanggil dari frontend.
+ * @param {Object} params - Parameter transaksi dan kredensial sesi admin atau API Key yang valid.
  */
 function confirmPickupAndPayment(params) {
   params = params || {};
-  if (params.sessionToken !== undefined && !validateSession(params.sessionToken)) {
-    return { success: false, message: "Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.", code: 403 };
-  }
+  requireAdminAuthorization_(params);
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) {
     return { success: false, message: "Transaksi sedang diproses. Coba kembali beberapa saat lagi." };
@@ -1068,7 +1066,8 @@ function getPickupTransactionTimeText_(value) {
 /**
  * Mengambil riwayat transaksi terbaru
  */
-function getAllTransactions(limit) {
+function getAllTransactions(limit, credentials) {
+  requireAdminAuthorization_(credentials);
   const db = getDatabase();
   const sheet = db.getSheetByName(CONFIG.SHEETS.TRANSAKSI_PENJUALAN);
   const values = sheet.getDataRange().getValues();

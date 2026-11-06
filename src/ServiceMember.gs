@@ -138,9 +138,7 @@ function getReportMembers() {
 }
 
 function getAdminMembers(sessionToken) {
-  if (!validateSession(sessionToken)) {
-    throw new Error("Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.");
-  }
+  requireAdminAuthorization_(sessionToken);
   const exemptionReasons = getQueueExemptionReasons_();
   return getAllMembers_().map(function (member) {
     const hasExemption = Object.prototype.hasOwnProperty.call(exemptionReasons, member.id_anggota);
@@ -191,10 +189,7 @@ function getQueueExemptionReasons_() {
 }
 
 function assertQueueExemptionAdmin_(data) {
-  data = data || {};
-  if (!validateSession(data.sessionToken) && !validateApiKey(data.apiKey)) {
-    throw new Error("Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.");
-  }
+  requireAdminAuthorization_(data);
 }
 
 function getQueueExemptionRow_(sheet, memberId) {
@@ -330,10 +325,8 @@ function getMemberById_(memberIdOrNik) {
  * @param {Object} data - Data anggota baru. Sertakan data.sessionToken untuk validasi sesi dari frontend.
  */
 function addMember(data) {
-  // Validasi sesi jika ada sessionToken dalam data (dikirim dari frontend)
-  if (data.sessionToken !== undefined && !validateSession(data.sessionToken)) {
-    return { success: false, message: "Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.", code: 403 };
-  }
+  data = data || {};
+  requireAdminAuthorization_(data);
   if (!data.nama_lengkap) {
     throw new Error("Nama lengkap anggota wajib diisi.");
   }
@@ -375,10 +368,8 @@ function addMember(data) {
  * @param {Object} data - Data update. Sertakan data.sessionToken untuk validasi sesi dari frontend.
  */
 function updateMember(memberId, data) {
-  // Validasi sesi jika ada sessionToken dalam data (dikirim dari frontend)
-  if (data.sessionToken !== undefined && !validateSession(data.sessionToken)) {
-    return { success: false, message: "Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.", code: 403 };
-  }
+  data = data || {};
+  requireAdminAuthorization_(data);
   const db = getDatabase();
   const sheet = db.getSheetByName(CONFIG.SHEETS.ANGGOTA);
   const values = sheet.getDataRange().getValues();
@@ -411,9 +402,7 @@ function updateMember(memberId, data) {
  * @param {string} sessionToken - Token sesi admin dari frontend
  */
 function resetMonthlyQuota(sessionToken) {
-  if (sessionToken !== undefined && !validateSession(sessionToken)) {
-    return { success: false, message: "Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.", code: 403 };
-  }
+  requireAdminAuthorization_(sessionToken);
   const db = getDatabase();
   const sheet = db.getSheetByName(CONFIG.SHEETS.ANGGOTA);
   const lastRow = sheet.getLastRow();

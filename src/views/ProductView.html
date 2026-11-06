@@ -2,7 +2,7 @@
   <div class="toolbar">
     <div>
       <h2 style="color: var(--secondary);">Produk Non-LPG &amp; Stok</h2>
-      <p style="font-size: 13px; color: var(--text-muted);">Simpan jenis produk sekali, lalu gunakan kembali untuk barang masuk dan penjualan.</p>
+      <p style="font-size: 13px; color: var(--text-muted);">Simpan produk untuk barang masuk dan penjualan, lalu atur apakah produk dapat dipesan publik serta batas jumlah per anggota.</p>
     </div>
     <div class="toolbar-right">
       <button class="btn btn-primary" type="button" onclick="openProductForm()">+ Tambah Produk</button>
@@ -15,10 +15,10 @@
     <div class="table-container">
       <table class="data-table">
         <thead>
-          <tr><th>Nama</th><th>Kategori</th><th>Tipe</th><th>Satuan</th><th>Harga jual</th><th>Stok</th><th>Status</th><th>Aksi</th></tr>
+          <tr><th>Nama</th><th>Kategori</th><th>Tipe</th><th>Satuan</th><th>Harga jual</th><th>Stok</th><th>Status</th><th>Pesanan publik</th><th>Maks. pesanan</th><th>Aksi</th></tr>
         </thead>
         <tbody id="product-table-body">
-          <tr><td colspan="8" style="text-align: center; padding: 24px; color: var(--text-muted);">Memuat katalog produk...</td></tr>
+          <tr><td colspan="10" style="text-align: center; padding: 24px; color: var(--text-muted);">Memuat katalog produk...</td></tr>
         </tbody>
       </table>
     </div>
@@ -50,6 +50,17 @@
       <div class="form-group">
         <label class="form-label" for="product-form-price">Harga jual default (Rp) *</label>
         <input id="product-form-price" class="input-text" type="number" min="1" step="1" style="width: 100%;">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="product-form-orderable">Pesanan publik</label>
+        <label style="display: flex; align-items: center; gap: 8px; min-height: 40px;">
+          <input id="product-form-orderable" type="checkbox">
+          Tampilkan di form pemesanan umum
+        </label>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="product-form-max-order">Maksimal jumlah per anggota *</label>
+        <input id="product-form-max-order" class="input-text" type="number" min="1" step="1" value="1" style="width: 100%;">
       </div>
       <div class="form-group" id="product-form-status-wrap" style="display: none;">
         <label class="form-label" for="product-form-status">Status</label>

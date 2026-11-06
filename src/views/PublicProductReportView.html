@@ -1,0 +1,68 @@
+<div id="tab-public-product-report" class="tab-pane">
+  <div class="toolbar">
+    <div>
+      <h2 style="color: var(--secondary);">Laporan Rekap Pesanan Produk</h2>
+      <p style="font-size: 13px; color: var(--text-muted);">Transparansi pembelian produk yang dipesan melalui sistem.</p>
+    </div>
+    <div class="toolbar-right">
+      <button class="btn btn-outline" type="button" onclick="loadPublicProductPurchaseReport()">🔄 Segarkan</button>
+    </div>
+  </div>
+
+  <section class="kpi-card" style="margin-bottom: 16px;">
+    <div class="form-group">
+      <label class="form-label" for="public-product-report-select">Pilih produk</label>
+      <select id="public-product-report-select" class="select-control" style="width: 100%; max-width: 520px;" onchange="onPublicProductReportChange()">
+        <option value="">Memuat produk...</option>
+      </select>
+      <p id="public-product-report-caption" style="font-size: 12px; color: var(--text-muted); margin-top: 8px;">
+        Laporan hanya menghitung pesanan yang sudah diambil atau diselesaikan.
+      </p>
+    </div>
+  </section>
+
+  <div class="kpi-grid">
+    <div class="kpi-card">
+      <span class="kpi-label">PEMESAN SUDAH MEMBELI</span>
+      <div id="public-product-report-buyers" class="kpi-value" style="color: var(--primary);">-</div>
+      <div class="kpi-desc">Anggota unik untuk produk terpilih</div>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">TRANSAKSI PEMBELIAN</span>
+      <div id="public-product-report-transactions" class="kpi-value" style="color: var(--accent);">-</div>
+      <div class="kpi-desc">Pesanan yang sudah diambil atau selesai</div>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">TOTAL PEMBELIAN</span>
+      <div id="public-product-report-quantity" class="kpi-value" style="color: var(--success);">-</div>
+      <div id="public-product-report-unit" class="kpi-desc">Jumlah produk yang sudah dibeli</div>
+    </div>
+  </div>
+
+  <section class="kpi-card" style="margin-top: 16px;">
+    <div style="margin-bottom: 12px;">
+      <h3 style="color: var(--secondary);">Rekap Pemesan</h3>
+      <p style="font-size: 12px; color: var(--text-muted); margin-top: 3px;">
+        Identitas anggota dan jumlah pembelian untuk pesanan yang sudah diambil atau selesai.
+      </p>
+    </div>
+    <div class="table-container">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Nama pemesan</th>
+            <th>ID anggota</th>
+            <th>Alamat RT/RW</th>
+            <th style="text-align: center;">Transaksi pembelian</th>
+            <th style="text-align: right;">Total jumlah dibeli</th>
+          </tr>
+        </thead>
+        <tbody id="public-product-report-list">
+          <tr>
+            <td colspan="5" style="text-align: center; padding: 24px; color: var(--text-muted);">Memuat laporan pembelian...</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>

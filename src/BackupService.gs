@@ -2,7 +2,7 @@
  * Backup and restore for the application-owned database sheets.
  */
 const DATABASE_BACKUP_FORMAT = "kdmp-gas-lpg-database";
-const DATABASE_BACKUP_VERSION = 3;
+const DATABASE_BACKUP_VERSION = 5;
 
 function getDatabaseBackupSheetNames_() {
   return [
@@ -14,6 +14,7 @@ function getDatabaseBackupSheetNames_() {
     CONFIG.SHEETS.PRODUK,
     CONFIG.SHEETS.BARANG_MASUK,
     CONFIG.SHEETS.TRANSAKSI_PRODUK,
+    CONFIG.SHEETS.PESANAN_PRODUK,
     CONFIG.SHEETS.PENGATURAN
   ];
 }
@@ -43,6 +44,8 @@ function decodeDatabaseBackupValue_(value) {
 function createDatabaseBackupPayload_() {
   const spreadsheet = getDatabase();
   getQueueExemptionSheet_();
+  getProductSheets_();
+  getPublicProductOrderSheet_();
   const sheets = {};
   getDatabaseBackupSheetNames_().forEach(function (name) {
     const sheet = spreadsheet.getSheetByName(name);
@@ -70,9 +73,7 @@ function createDatabaseBackupPayload_() {
 }
 
 function createDatabaseBackup(sessionToken) {
-  if (!validateSession(sessionToken)) {
-    throw new Error("Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.");
-  }
+  requireAdminAuthorization_(sessionToken);
   return createDatabaseBackupPayload_();
 }
 
@@ -86,7 +87,7 @@ function validateDatabaseBackup_(backup) {
   }
   if (!backup || typeof backup !== "object" ||
       backup.format !== DATABASE_BACKUP_FORMAT ||
-      [1, 2, DATABASE_BACKUP_VERSION].indexOf(backup.version) === -1 ||
+      [1, 2, 3, 4, DATABASE_BACKUP_VERSION].indexOf(backup.version) === -1 ||
       !backup.sheets || typeof backup.sheets !== "object" || Array.isArray(backup.sheets)) {
     throw new Error("Format atau versi file backup tidak didukung.");
   }
@@ -97,9 +98,10 @@ function validateDatabaseBackup_(backup) {
   requiredHeaders[CONFIG.SHEETS.ANTRIAN_DISTRIBUSI] = ["id_antrian", "id_batch", "no_urut", "id_anggota_asli", "id_anggota_penerima", "status_antrian", "keterangan_penyesuaian", "waktu_generate", "waktu_ambil", "waktu_terakhir_wa"];
   requiredHeaders[CONFIG.SHEETS.PENGECUALIAN_ANTRIAN_LPG] = ["id_anggota", "alasan", "dibuat_pada", "diperbarui_pada"];
   requiredHeaders[CONFIG.SHEETS.TRANSAKSI_PENJUALAN] = ["id_transaksi", "id_antrian", "id_batch", "id_anggota", "tgl_waktu_transaksi", "jumlah_tabung", "harga_per_tabung", "total_bayar", "metode_bayar", "nama_pengambil", "petugas_pencatat"];
-  requiredHeaders[CONFIG.SHEETS.PRODUK] = ["id_produk", "nama_produk", "kategori", "tipe_produk", "satuan", "harga_jual", "stok", "status_aktif", "dibuat_pada", "diperbarui_pada"];
+  requiredHeaders[CONFIG.SHEETS.PRODUK] = ["id_produk", "nama_produk", "kategori", "tipe_produk", "satuan", "harga_jual", "stok", "status_aktif", "dibuat_pada", "diperbarui_pada", "bisa_dipesan", "maks_pesanan"];
   requiredHeaders[CONFIG.SHEETS.BARANG_MASUK] = ["id_barang_masuk", "id_produk", "nama_produk", "tgl_waktu", "jumlah", "harga_beli_satuan", "total_beli", "pemasok", "catatan", "petugas"];
-  requiredHeaders[CONFIG.SHEETS.TRANSAKSI_PRODUK] = ["id_transaksi", "tgl_waktu", "id_produk", "nama_produk", "tipe_produk", "jumlah", "harga_satuan", "total_bayar", "metode_bayar", "nama_pembeli", "petugas"];
+  requiredHeaders[CONFIG.SHEETS.TRANSAKSI_PRODUK] = ["id_transaksi", "tgl_waktu", "id_produk", "nama_produk", "tipe_produk", "jumlah", "harga_satuan", "total_bayar", "metode_bayar", "nama_pembeli", "petugas", "jenis_pembeli", "id_anggota"];
+  requiredHeaders[CONFIG.SHEETS.PESANAN_PRODUK] = ["id_pesanan", "id_produk", "nama_produk", "id_anggota", "nama_anggota", "jumlah", "satuan", "dibuat_pada", "diperbarui_pada", "alamat_anggota", "status_pesanan", "cara_pengambilan", "keterangan", "id_transaksi"];
   requiredHeaders[CONFIG.SHEETS.PENGATURAN] = ["Kunci", "Nilai"];
 
   const cleanSheets = {};
@@ -109,6 +111,7 @@ function validateDatabaseBackup_(backup) {
       CONFIG.SHEETS.PRODUK,
       CONFIG.SHEETS.BARANG_MASUK,
       CONFIG.SHEETS.TRANSAKSI_PRODUK,
+      CONFIG.SHEETS.PESANAN_PRODUK,
       CONFIG.SHEETS.PENGECUALIAN_ANTRIAN_LPG
     ].indexOf(name) !== -1;
     if (backup.version < DATABASE_BACKUP_VERSION && isNewSheet && rows === undefined) {
@@ -119,7 +122,12 @@ function validateDatabaseBackup_(backup) {
       throw new Error("Sheet " + name + " tidak tersedia atau tidak memiliki header pada backup.");
     }
     const headers = rows[0].map(function (value) { return String(value || "").trim(); });
-    const expected = requiredHeaders[name];
+    let expected = requiredHeaders[name];
+    if (backup.version < DATABASE_BACKUP_VERSION) {
+      if (name === CONFIG.SHEETS.PRODUK) expected = requiredHeaders[name].slice(0, 10);
+      if (name === CONFIG.SHEETS.TRANSAKSI_PRODUK) expected = requiredHeaders[name].slice(0, 11);
+      if (name === CONFIG.SHEETS.PESANAN_PRODUK) expected = requiredHeaders[name].slice(0, 9);
+    }
     if (expected.some(function (header, index) { return headers[index] !== header; })) {
       throw new Error("Header sheet " + name + " tidak cocok dengan struktur aplikasi.");
     }
@@ -145,6 +153,7 @@ function ensureDatabaseSheetCapacity_(sheet, rowCount, columnCount) {
 function restoreDatabaseBackupPayload_(backup) {
   const restoredSheets = validateDatabaseBackup_(backup);
   getQueueExemptionSheet_();
+  getPublicProductOrderSheet_();
   const spreadsheet = getDatabase();
   const sheetNames = getDatabaseBackupSheetNames_();
   const sheets = {};
@@ -202,6 +211,7 @@ function restoreDatabaseBackupPayload_(backup) {
   }
 
   CacheService.getScriptCache().remove("APP_SETTINGS_PUBLIC_V1");
+  getPublicProductOrderSheet_();
   return {
     success: true,
     message: "Data backup berhasil dipulihkan.",
@@ -213,8 +223,6 @@ function restoreDatabaseBackupPayload_(backup) {
 }
 
 function restoreDatabaseBackup(backupJson, sessionToken) {
-  if (!validateSession(sessionToken)) {
-    throw new Error("Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.");
-  }
+  requireAdminAuthorization_(sessionToken);
   return restoreDatabaseBackupPayload_(backupJson);
 }

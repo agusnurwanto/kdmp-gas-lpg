@@ -11,14 +11,16 @@
   <div class="header-actions">
     <details class="nav-menu" open>
       <summary class="nav-menu-toggle" aria-label="Buka menu navigasi"><span aria-hidden="true">☰</span> Menu</summary>
-      <nav class="nav-tabs" role="tablist" aria-label="Navigasi utama">
-        <button class="tab-btn active" id="btn-tab-public" onclick="switchTab('tab-public-home')">🏠 Beranda &amp; Info</button>
-        <button class="tab-btn" id="btn-tab-dashboard" onclick="switchTab('tab-dashboard')">📊 Laporan Rekap</button>
-        <button class="tab-btn admin-tab" id="btn-tab-queue" onclick="switchTab('tab-queue')" style="display: none;">📋 Antrian Batch</button>
-        <button class="tab-btn admin-tab" id="btn-tab-members" onclick="switchTab('tab-members')" style="display: none;">👥 Master Anggota</button>
-        <button class="tab-btn admin-tab" id="btn-tab-sales-import" onclick="switchTab('tab-sales-import')" style="display: none;">📤 Impor Penjualan</button>
-        <button class="tab-btn admin-tab" id="btn-tab-products" onclick="switchTab('tab-products')" style="display: none;">🛍️ Produk &amp; Stok</button>
-        <button class="tab-btn admin-tab" id="btn-tab-settings" onclick="switchTab('tab-settings')" style="display: none;">⚙️ Setup &amp; PIN</button>
+      <nav class="nav-tabs" aria-label="Navigasi utama">
+        <a class="tab-btn active" id="btn-tab-public" data-tab-target="tab-public-home" href="<?= webAppUrl ?>?page=tab-public-home" target="_top">🏠 Beranda &amp; Info</a>
+        <a class="tab-btn" id="btn-tab-public-orders" data-tab-target="tab-public-orders" href="<?= webAppUrl ?>?page=tab-public-orders" target="_top">🛒 Pesan Produk</a>
+        <a class="tab-btn" id="btn-tab-public-product-report" data-tab-target="tab-public-product-report" href="<?= webAppUrl ?>?page=tab-public-product-report" target="_top">📈 Laporan Produk</a>
+        <a class="tab-btn" id="btn-tab-dashboard" data-tab-target="tab-dashboard" href="<?= webAppUrl ?>?page=tab-dashboard" target="_top">📊 Laporan Rekap</a>
+        <a class="tab-btn admin-tab" id="btn-tab-queue" data-tab-target="tab-queue" href="<?= webAppUrl ?>?page=tab-queue" target="_top" style="display: none;">📋 Antrian Batch</a>
+        <a class="tab-btn admin-tab" id="btn-tab-members" data-tab-target="tab-members" href="<?= webAppUrl ?>?page=tab-members" target="_top" style="display: none;">👥 Master Anggota</a>
+        <a class="tab-btn admin-tab" id="btn-tab-sales-import" data-tab-target="tab-sales-import" href="<?= webAppUrl ?>?page=tab-sales-import" target="_top" style="display: none;">📤 Impor Penjualan</a>
+        <a class="tab-btn admin-tab" id="btn-tab-products" data-tab-target="tab-products" href="<?= webAppUrl ?>?page=tab-products" target="_top" style="display: none;">🛍️ Produk &amp; Stok</a>
+        <a class="tab-btn admin-tab" id="btn-tab-settings" data-tab-target="tab-settings" href="<?= webAppUrl ?>?page=tab-settings" target="_top" style="display: none;">⚙️ Setup &amp; PIN</a>
       </nav>
     </details>
 

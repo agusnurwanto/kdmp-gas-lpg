@@ -17,7 +17,7 @@ Aplikasi Google Apps Script untuk mengelola anggota, jadwal pasokan LPG, antrian
 - **Beranda dan laporan**: Menampilkan ringkasan distribusi, batch, pencarian antrian, dan laporan anggota.
 - **WhatsApp**: Membuat draf pesan personal untuk dibuka di WhatsApp serta menyalin teks pengumuman grup. Aplikasi tidak mengirim pesan WhatsApp secara otomatis; pencatatan waktu adalah log tindakan dari aplikasi, bukan konfirmasi bahwa pesan terkirim.
 - **Penyesuaian lapangan**: Menukar urutan, mengganti penerima, menandai antrian batal/lewat, serta mencatat pengambilan dan pembayaran.
-- **Produk non-LPG**: Admin dapat menyimpan katalog produk yang dipakai berulang (misalnya telur, gas non-subsidi 5.5/12 kg, Minyak Kita 1/2 liter, beras SPHP), mencatat barang masuk dan penjualan, serta menjual layanan seperti pulsa listrik/paket data tanpa stok fisik. Penjualan dapat dicatat atas nama anggota (ID dan snapshot nama disimpan untuk dasar poin) atau masyarakat umum.
+- **Produk non-LPG**: Admin dapat menyimpan katalog produk yang dipakai berulang (misalnya telur, gas non-subsidi 5.5/12 kg, Minyak Kita 1/2 liter, beras SPHP), mencatat barang masuk dan penjualan, serta menjual layanan seperti pulsa listrik/paket data tanpa stok fisik. Penjualan dapat dicatat atas nama anggota (ID dan snapshot nama disimpan untuk dasar poin) atau masyarakat umum. Admin dapat mengaktifkan pemesanan publik untuk produk tertentu dan menetapkan jumlah maksimum per anggota. Pesanan publik menyimpan snapshot nama/alamat, cara pengambilan, keterangan, serta status. Saat admin mengonfirmasi status **Sudah diambil**, harga dan metode pembayaran dikonfirmasi sebelum transaksi penjualan dicatat dan stok barang dikurangi. Admin dapat mengubah jumlah pesanan setelah diambil; sistem merekonsiliasi transaksi dan stok secara otomatis. Status **Selesai** disembunyikan dari daftar utama dan dapat ditampilkan kembali dengan filter admin. Menu publik **Laporan Produk** menyediakan rekap berdasarkan produk terpilih, dengan jumlah pemesan, transaksi, dan kuantitas yang sudah dibeli per pemesan; pesanan yang masih berstatus **Pesan** tidak dihitung.
 - **Pengaturan**: Data koperasi, harga, kuota, logo, dan PIN admin dikelola melalui aplikasi/database.
 - **Integrasi AI Agent (MCP Server)**: MCP Server TypeScript/Node.js dan Python menyediakan tools untuk pemantauan dan operasi sistem.
 - **Basis Teknologi**:
@@ -29,7 +29,7 @@ Aplikasi Google Apps Script untuk mengelola anggota, jadwal pasokan LPG, antrian
 
 ## 2. Struktur Database (Google Spreadsheet)
 
-Database menggunakan satu file Google Spreadsheet dengan 9 lembar kerja (Sheets):
+Database menggunakan satu file Google Spreadsheet dengan 10 lembar kerja (Sheets):
 
 ```
 Google Spreadsheet Database: [KDMP_Desa_Gulun_Gas_LPG]
@@ -41,6 +41,7 @@ Google Spreadsheet Database: [KDMP_Desa_Gulun_Gas_LPG]
  ├── PRODUK (Master katalog barang dan layanan non-LPG)
  ├── BARANG_MASUK (Penerimaan produk dari pemasok dan penambahan stok)
  ├── TRANSAKSI_PRODUK (Penjualan barang dan layanan non-LPG)
+ ├── PESANAN_PRODUK (Pesanan produk publik per anggota dan produk)
  └── PENGATURAN (Konfigurasi kuota batch, harga, PIN admin & profil koperasi)
 ```
 
@@ -117,6 +118,8 @@ Google Spreadsheet Database: [KDMP_Desa_Gulun_Gas_LPG]
 | `stok` | Stok berjalan; bertambah dari barang masuk dan berkurang saat penjualan barang |
 | `status_aktif` | `AKTIF` dapat dijual; `NONAKTIF` disimpan namun tidak ditawarkan untuk penjualan |
 | `dibuat_pada`, `diperbarui_pada` | Waktu pencatatan dan perubahan master |
+| `bisa_dipesan` | Boolean; produk aktif dengan nilai `TRUE` ditampilkan pada form pemesanan publik |
+| `maks_pesanan` | Bilangan bulat positif; batas jumlah dalam satu pesanan oleh setiap anggota untuk produk tersebut |
 
 #### 6. Sheet `BARANG_MASUK`
 Mencatat ID dan snapshot nama produk, waktu, jumlah masuk, harga beli satuan, total pembelian, pemasok, catatan, serta petugas. Barang masuk hanya berlaku untuk produk bertipe `BARANG`.
@@ -126,7 +129,25 @@ Mencatat ID dan snapshot nama/tipe produk, waktu, jumlah, harga jual satuan, tot
 
 Riwayat barang masuk dan penjualan dapat diedit atau dihapus admin. Setiap tindakan menyediakan pilihan rekonsiliasi stok otomatis (default) atau manual. Rekonsiliasi otomatis menjaga stok berjalan sesuai perubahan riwayat dan ditolak jika menghasilkan stok negatif. Untuk pilihan manual, stok dapat diselaraskan lewat tombol **Atur Stok** pada katalog barang. Kolom jenis pembeli dan ID anggota ditambahkan di akhir header transaksi produk lama saat fitur dibuka, tanpa menghapus data riwayat yang sudah tercatat.
 
-#### 8. Sheet `PENGATURAN`
+#### 8. Sheet `PESANAN_PRODUK`
+| Kolom | Deskripsi |
+| :--- | :--- |
+| `id_pesanan` | ID unik pesanan |
+| `id_produk`, `nama_produk` | ID dan snapshot nama produk |
+| `id_anggota`, `nama_anggota` | ID anggota dan snapshot nama pemesan |
+| `jumlah`, `satuan` | Jumlah pesanan dan snapshot satuan produk |
+| `dibuat_pada`, `diperbarui_pada` | Waktu pesanan pertama dibuat dan terakhir diperbarui |
+| `alamat_anggota` | Snapshot alamat RT/RW saat pesanan dibuat |
+| `status_pesanan` | `PESAN`, `SUDAH_DIAMBIL`, atau `SELESAI` |
+| `cara_pengambilan` | `DIKIRIM` atau `AMBIL_SENDIRI` |
+| `keterangan` | Catatan tambahan, misalnya waktu pengambilan atau titip kepada siapa |
+| `id_transaksi` | ID transaksi `TRANSAKSI_PRODUK` yang dibuat saat pesanan diambil |
+
+Kolom selain ID transaksi bersifat deskriptif: `alamat_anggota` menyimpan snapshot RT/RW, `status_pesanan` berisi `PESAN`, `SUDAH_DIAMBIL`, atau `SELESAI`, `cara_pengambilan` berisi `DIKIRIM` atau `AMBIL_SENDIRI`, dan `keterangan` menyimpan catatan pemesan. `id_transaksi` menghubungkan pesanan yang telah diambil dengan baris penjualan di `TRANSAKSI_PRODUK`.
+
+Pesanan yang masih berstatus `PESAN` dapat diperbarui saat anggota mengirim ulang. Pesanan berstatus diambil/selesai tetap menjadi riwayat; pesanan baru oleh anggota yang sama membuat baris baru. Daftar dan total mengikuti produk serta filter yang sedang ditampilkan. Tabel default diurutkan menurut waktu pemesanan menaik dan semua kolom dapat diurutkan. Tombol **Copy Data WA** menyalin baris yang tampil dalam format ringkas nama, alamat, jumlah, dan status. Produk layanan tidak memiliki stok fisik; pengambilan barang dan layanan tetap dicatat sebagai transaksi penjualan. Stok barang berubah pada saat transaksi penjualan berhasil dibuat atau direkonsiliasi.
+
+#### 9. Sheet `PENGATURAN`
 | Kunci | Nilai Default | Deskripsi |
 | :--- | :--- | :--- |
 | `NAMA_KOPERASI` | `Koperasi Desa Merah Putih (KDMP) Desa Gulun` | Nama resmi koperasi |
@@ -135,6 +156,8 @@ Riwayat barang masuk dan penjualan dapat diedit atau dihapus admin. Setiap tinda
 | `ATURAN_ROTASI` | `FAIR_PRIORITY_ROUND_ROBIN` | Algoritma rotasi antrian |
 | `TAMPILKAN_TOTAL_KUMULATIF` | `false` | Admin dapat memilih apakah total pembelian kumulatif tampil pada laporan publik |
 | `ADMIN_PIN` | `123456` | PIN keamanan akses panel pengurus |
+
+Pemesanan publik tersedia pada menu **Pesan Produk** tanpa login. Anggota dapat dicari berdasarkan nama atau RT/RW; daftar pemesan menampilkan nama dan alamat tanpa NIK/no. WhatsApp. Hanya produk berstatus `AKTIF` dengan `bisa_dipesan` aktif yang ditawarkan. Server memvalidasi anggota aktif, jumlah positif, dan `maks_pesanan` saat data dikirim. Admin dapat mengubah status/jumlah melalui kontrol tabel; status **Sudah diambil** meminta harga dan metode bayar, lalu mencatat transaksi melalui riwayat penjualan produk. Perubahan jumlah setelah pengambilan merekonsiliasi jumlah transaksi dan stok otomatis. Status **Selesai** dapat disembunyikan dari daftar utama; filter admin menampilkan kembali riwayatnya. Migrasi menambahkan kolom tanpa menggeser data produk/pesanan lama dan backup versi sebelumnya tetap dapat dipulihkan.
 
 ---
 
@@ -186,6 +209,8 @@ graph TD
 ## 5. Portal Beranda Publik, Notifikasi WhatsApp & Dashboard Transparansi
 
 Aplikasi menyediakan tampilan publik dan panel pengurus. Endpoint/API dan pemanggilan fungsi Apps Script tetap perlu ditinjau terpisah dari tampilan antarmuka.
+
+Menu menggunakan tautan ke URL Web App utama dengan parameter `page`, misalnya `.../exec?page=tab-public-orders`. Memilih menu akan memuat ulang Web App agar URL utama berubah; tautan tersebut dapat dibagikan dan membuka tab yang dituju.
 
 ### 1. Beranda dan laporan
 - Beranda menampilkan ringkasan distribusi, daftar batch, pencarian anggota/antrian, dan riwayat batch.

@@ -11,6 +11,8 @@ Aplikasi Web KDMP Desa Gulun dirancang dengan 2 tingkatan akses yang aman dan mu
 | Halaman / Fitur | Pengunjung Umum / Warga | Pengurus / Admin Koperasi |
 | :--- | :---: | :---: |
 | **🏠 Beranda & Info Publik** | ✅ Terbuka (Tanpa Login) | ✅ Terbuka |
+| **🛒 Pesan Produk** | ✅ Terbuka (Pesanan atas nama anggota) | ✅ Terbuka + Pengelolaan pesanan |
+| **📈 Laporan Produk** | ✅ Terbuka (Rekap pembelian per produk) | ✅ Terbuka |
 | **📊 Laporan Rekapitulasi** | ✅ Terbuka (Nomor HP Tersembunyi) | ✅ Terbuka + Lengkap No HP & Tombol CSV |
 | **📋 Antrian Batch & Kasir** | ❌ Terkunci | ✅ Akses Penuh via PIN Admin |
 | **👥 Master Anggota** | ❌ Terkunci | ✅ Akses Penuh via PIN Admin |
@@ -21,6 +23,9 @@ Aplikasi Web KDMP Desa Gulun dirancang dengan 2 tingkatan akses yang aman dan mu
 > 1. Klik tombol **`🔐 Login Admin`** di pojok kanan atas.
 > 2. Masukkan PIN Admin (Default awal: **`123456`**).
 > 3. Menu pengelolaan antrian, kasir, anggota, produk, dan setup akan otomatis muncul.
+> 4. Sesi admin berlaku maksimal **8 jam**. Setelah kedaluwarsa, akses admin dihentikan dan aplikasi kembali ke beranda publik; login kembali diperlukan untuk melanjutkan.
+
+Setiap menu memiliki alamat fragmen, misalnya `#tab-queue` untuk Antrian Batch. Alamat menu mengikuti pilihan navigasi, sehingga halaman dapat dimuat ulang atau dibagikan dengan menu yang sama terbuka. Menu admin tetap memerlukan sesi admin yang valid.
 
 ### Pengecualian Antrian LPG 3kg
 
@@ -41,6 +46,7 @@ Aplikasi Web KDMP Desa Gulun dirancang dengan 2 tingkatan akses yang aman dan mu
 5. Saat menerima barang, waktu pada form **Catat Barang Masuk** juga otomatis terisi waktu saat ini dan dapat diubah. Penjualan barang mengurangi stok otomatis dan sistem menolak penjualan jika stok tidak cukup.
 6. Riwayat barang masuk dan penjualan terbaru dapat **diedit** atau **dihapus** oleh admin. Pilih **Sesuaikan stok otomatis** (default) agar stok ikut direkonsiliasi berdasarkan perubahan riwayat; sistem menolak penyesuaian yang membuat stok negatif. Pilih **Atur stok manual** jika stok akan diselaraskan terpisah; dalam pilihan ini perubahan riwayat tidak mengubah stok. Setelahnya, gunakan tombol **Atur Stok** pada produk barang di katalog untuk memasukkan jumlah stok fisik yang benar.
 7. Produk yang memiliki stok atau riwayat transaksi tidak dapat dihapus; ubah statusnya menjadi **NONAKTIF** agar tidak muncul sebagai pilihan penjualan. Produk tanpa stok dan tanpa riwayat dapat dihapus.
+8. Pada tab publik **🛒 Pesan Produk**, anggota dapat memesan produk yang diaktifkan admin. Untuk transparansi pembelian, tab **📈 Laporan Produk** menyediakan pemilih produk, jumlah pemesan dan transaksi, serta kuantitas yang dibeli per nama pemesan. Laporan hanya menghitung pesanan **Sudah diambil** atau **Selesai**; pesanan yang masih menunggu tidak dihitung. Nama pemesan ditampilkan, tetapi alamat dan keterangan pesanan tidak ditampilkan dalam laporan.
 
 ---
 

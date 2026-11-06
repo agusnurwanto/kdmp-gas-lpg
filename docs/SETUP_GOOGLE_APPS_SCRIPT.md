@@ -16,19 +16,21 @@ Ikuti langkah-langkah berikut untuk memasang aplikasi Penjualan Gas LPG Koperasi
 
 Di editor Google Apps Script, buat berkas-berkas berikut sesuai struktur proyek:
 
-### 1. File Skrip (.gs) — Tambahkan 7 file:
+### 1. File Skrip (.gs) — Tambahkan 8 file:
 - `Code.gs` &rarr; Salin dari file [`src/Code.gs`](file:///c:/xampp/htdocs/google_apps_script/src/Code.gs)
 - `ServiceMember.gs` &rarr; Salin dari file [`src/ServiceMember.gs`](file:///c:/xampp/htdocs/google_apps_script/src/ServiceMember.gs)
 - `ServiceQueue.gs` &rarr; Salin dari file [`src/ServiceQueue.gs`](file:///c:/xampp/htdocs/google_apps_script/src/ServiceQueue.gs)
 - `ServiceTransaction.gs` &rarr; Salin dari file [`src/ServiceTransaction.gs`](file:///c:/xampp/htdocs/google_apps_script/src/ServiceTransaction.gs)
 - `ServiceProduct.gs` &rarr; Salin dari file [`src/ServiceProduct.gs`](file:///c:/xampp/htdocs/google_apps_script/src/ServiceProduct.gs)
+- `BackupService.gs` &rarr; Salin dari file [`src/BackupService.gs`](file:///c:/xampp/htdocs/google_apps_script/src/BackupService.gs)
 - `ServiceReport.gs` &rarr; Salin dari file [`src/ServiceReport.gs`](file:///c:/xampp/htdocs/google_apps_script/src/ServiceReport.gs)
 - `Api.gs` &rarr; Salin dari file [`src/Api.gs`](file:///c:/xampp/htdocs/google_apps_script/src/Api.gs)
 
-### 2. File HTML (Klik tanda `+` > HTML) — Tambahkan 9 file:
+### 2. File HTML (Klik tanda `+` > HTML) — Tambahkan 10 file:
 - `Index.html` &rarr; Salin dari file [`src/views/Index.html`](file:///c:/xampp/htdocs/google_apps_script/src/views/Index.html)
 - `Header.html` &rarr; Salin dari file [`src/views/Header.html`](file:///c:/xampp/htdocs/google_apps_script/src/views/Header.html)
 - `PublicHomeView.html` &rarr; Salin dari file [`src/views/PublicHomeView.html`](file:///c:/xampp/htdocs/google_apps_script/src/views/PublicHomeView.html)
+- `PublicOrderView.html` &rarr; Salin dari file [`src/views/PublicOrderView.html`](file:///c:/xampp/htdocs/google_apps_script/src/views/PublicOrderView.html)
 - `QueueView.html` &rarr; Salin dari file [`src/views/QueueView.html`](file:///c:/xampp/htdocs/google_apps_script/src/views/QueueView.html)
 - `DashboardView.html` &rarr; Salin dari file [`src/views/DashboardView.html`](file:///c:/xampp/htdocs/google_apps_script/src/views/DashboardView.html)
 - `MemberView.html` &rarr; Salin dari file [`src/views/MemberView.html`](file:///c:/xampp/htdocs/google_apps_script/src/views/MemberView.html)
@@ -40,20 +42,26 @@ Di editor Google Apps Script, buat berkas-berkas berikut sesuai struktur proyek:
 
 ## Langkah 3: Inisialisasi Database Spreadsheet
 
-1. Pada dropdown fungsi di bagian atas Apps Script Editor, pilih fungsi **`setupDatabase`**.
+1. Pada dropdown fungsi di bagian atas Apps Script Editor, pilih fungsi internal **`setupDatabase_`**.
 2. Klik tombol **Run / Jalankan** (▶).
 3. Berikan izin akses (*Review Permissions* &rarr; *Allow*).
-4. Fungsi ini akan secara otomatis membuat 8 lembar kerja (Sheet) di spreadsheet Anda:
+4. Fungsi ini akan secara otomatis membuat 10 lembar kerja (Sheet) di spreadsheet Anda:
    - `ANGGOTA` (Master data & riwayat kuota)
    - `BATCH_PENGIRIMAN` (Jadwal 25 tabung tiap Jumat)
    - `ANTRIAN_DISTRIBUSI` (10 kolom termasuk pelacakan log WhatsApp)
+   - `PENGECUALIAN_ANTRIAN_LPG` (Anggota yang dilewati saat membuat antrian)
    - `TRANSAKSI_PENJUALAN` (Catatan bayar & ambil)
    - `PRODUK` (Katalog produk barang dan layanan non-LPG)
    - `BARANG_MASUK` (Riwayat barang diterima dan penambahan stok)
    - `TRANSAKSI_PRODUK` (Riwayat penjualan barang dan layanan)
+   - `PESANAN_PRODUK` (Pesanan produk publik per anggota dan produk)
    - `PENGATURAN` (Nama koperasi, kuota batch, harga resmi, & PIN Admin default `123456`)
 
-Jalankan kembali `setupDatabase()` pada spreadsheet aplikasi yang sudah ada untuk menambahkan tiga sheet produk tanpa menghapus data lama. Produk fisik memiliki stok; layanan digital seperti pulsa listrik dan paket data dicatat tanpa stok. Pada spreadsheet yang sudah memiliki `TRANSAKSI_PRODUK`, aplikasi menambahkan header `jenis_pembeli` dan `id_anggota` setelah kolom lama ketika admin pertama kali membuka atau menyimpan data produk; baris transaksi lama tidak dihapus.
+Jalankan kembali fungsi internal `setupDatabase_` pada spreadsheet aplikasi yang sudah ada untuk menambahkan sheet dan kolom yang diperlukan tanpa menghapus data lama. Pada katalog `PRODUK`, kolom `bisa_dipesan` dan `maks_pesanan` ditambahkan setelah 10 kolom lama; produk lama secara default tidak ditampilkan dalam form publik dan memiliki batas awal 1. Admin dapat mengaktifkan produk dan mengubah batasnya pada menu **Produk & Stok**. Pesanan publik disimpan pada `PESANAN_PRODUK`; migrasi menambahkan kolom alamat snapshot, status, cara pengambilan, keterangan, serta ID transaksi setelah 9 kolom lama. Pesanan lama mendapat status `PESAN` dan cara pengambilan default `AMBIL_SENDIRI`, tanpa mengubah isi 9 kolom lamanya.
+
+Anggota dapat mencari nama atau RT/RW melalui autocomplete. Admin dapat mengubah status dan jumlah pada tabel pesanan. Saat status diubah menjadi **Sudah diambil**, admin mengonfirmasi harga dan metode bayar; aplikasi mencatat transaksi pada riwayat penjualan dan mengurangi stok produk barang. Perubahan jumlah setelah transaksi dibuat memperbarui jumlah penjualan dan merekonsiliasi stok otomatis. Status **Selesai** disembunyikan dari daftar utama dan dapat ditampilkan admin melalui filter. Tombol **Copy Data WA** menyalin nama, alamat, jumlah, dan status sesuai baris tabel yang tampil. Backup versi lama tetap diterima; pesanan yang telah diambil/selesai menjadi riwayat dan pesanan baru anggota yang sama dicatat sebagai pesanan baru.
+
+Pada spreadsheet yang sudah memiliki `TRANSAKSI_PRODUK`, aplikasi menambahkan header `jenis_pembeli` dan `id_anggota` setelah kolom lama ketika data produk diakses; baris transaksi lama tidak dihapus.
 
 ---
 
@@ -89,7 +97,7 @@ Untuk mengamankan endpoint API dari manipulasi publik / pihak yang tidak berhak 
 3. Isi konfigurasi:
    - **Description**: `Sistem Distribusi Gas LPG KDMP Desa Gulun v1.0`
    - **Execute as**: `Me` (email akun Google Anda)
-   - **Who has access**: `Anyone` (agar warga dapat melihat beranda & status antrian publik, sementara pengurus/admin & API diverifikasi lewat kredensial)
+   - **Who has access**: `Anyone` (agar warga dapat menggunakan beranda, status antrian, dan form pemesanan produk publik; panel pengurus tetap memerlukan login admin)
 4. Klik **Deploy**.
 5. Salin **Web app URL** (contoh: `https://script.google.com/macros/s/AKfycb.../exec`).
 6. Masukkan URL tersebut dan `API_SECRET_KEY` ke konfigurasi MCP Server Anda (`.env` atau file konfigurasi MCP).

@@ -78,12 +78,10 @@ function getQueueMapColumns_(sheet, createIfMissing) {
 
 /**
  * Membuat Batch Pengiriman Baru (Default: Hari Jumat Sore 25 Tabung)
- * @param {string} sessionToken - Token sesi admin dari frontend (opsional, wajib jika dipanggil langsung)
+ * @param {string|Object} sessionToken - Sesi admin atau kredensial API yang valid
  */
 function createBatch(tglJadwalStr, waktuKirim, jumlahStok, sessionToken) {
-  if (sessionToken !== undefined && !validateSession(sessionToken)) {
-    throw new Error("Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.");
-  }
+  requireAdminAuthorization_(sessionToken);
   const db = getDatabase();
   const sheet = db.getSheetByName(CONFIG.SHEETS.BATCH_PENGIRIMAN);
   
@@ -140,9 +138,7 @@ function createBatch(tglJadwalStr, waktuKirim, jumlahStok, sessionToken) {
  * @param {string} sessionToken - Token sesi admin dari frontend
  */
 function generateBatchQueue(batchId, quotaLimit, sessionToken) {
-  if (sessionToken !== undefined && !validateSession(sessionToken)) {
-    throw new Error("Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.");
-  }
+  requireAdminAuthorization_(sessionToken);
   const db = getDatabase();
 
   // 1. Ambil data batch
@@ -425,8 +421,11 @@ function regenerateLastBatchQueue(sessionToken) {
  * Mengambil data antrian untuk suatu Batch lengkap dengan nama anggota dan info waktu kirim WA
  */
 function getQueueByBatch(batchId, sessionToken) {
+  if (sessionToken && !validateSession(sessionToken)) {
+    throw new Error("Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.");
+  }
+  const isAdminRequest = Boolean(sessionToken);
   const db = getDatabase();
-  const isAdminRequest = !!sessionToken && validateSession(sessionToken);
   const sheetAntrian = db.getSheetByName(CONFIG.SHEETS.ANTRIAN_DISTRIBUSI);
   const mapColumns = getQueueMapColumns_(sheetAntrian, isAdminRequest);
   const antrianValues = sheetAntrian.getDataRange().getValues();
@@ -509,9 +508,7 @@ function getQueueByBatch(batchId, sessionToken) {
 }
 
 function saveQueueMapRecord(queueId, mapMemberId, sessionToken) {
-  if (!validateSession(sessionToken)) {
-    throw new Error("Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.");
-  }
+  requireAdminAuthorization_(sessionToken);
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) {
     throw new Error("Antrian sedang diproses. Coba kembali beberapa saat lagi.");
@@ -565,9 +562,7 @@ function saveQueueMapRecord(queueId, mapMemberId, sessionToken) {
  * @param {string} sessionToken - Token sesi admin dari frontend
  */
 function recordWaSent(queueId, sessionToken) {
-  if (sessionToken !== undefined && !validateSession(sessionToken)) {
-    throw new Error("Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.");
-  }
+  requireAdminAuthorization_(sessionToken);
   const db = getDatabase();
   const sheet = db.getSheetByName(CONFIG.SHEETS.ANTRIAN_DISTRIBUSI);
   const values = sheet.getDataRange().getValues();
@@ -595,9 +590,7 @@ function recordWaSent(queueId, sessionToken) {
  * @param {string} sessionToken - Token sesi admin dari frontend
  */
 function swapQueuePosition(queueId1, queueId2, sessionToken) {
-  if (sessionToken !== undefined && !validateSession(sessionToken)) {
-    throw new Error("Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.");
-  }
+  requireAdminAuthorization_(sessionToken);
   const db = getDatabase();
   const sheet = db.getSheetByName(CONFIG.SHEETS.ANTRIAN_DISTRIBUSI);
   const values = sheet.getDataRange().getValues();
@@ -641,9 +634,7 @@ function swapQueuePosition(queueId1, queueId2, sessionToken) {
  * @param {string} sessionToken - Token sesi admin dari frontend
  */
 function replaceQueueMember(queueId, newMemberId, reason, sessionToken) {
-  if (!validateSession(sessionToken)) {
-    throw new Error("Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.");
-  }
+  requireAdminAuthorization_(sessionToken);
   const db = getDatabase();
   const sheet = db.getSheetByName(CONFIG.SHEETS.ANTRIAN_DISTRIBUSI);
   const values = sheet.getDataRange().getValues();
@@ -689,9 +680,7 @@ function replaceQueueMember(queueId, newMemberId, reason, sessionToken) {
 }
 
 function replaceQueueMembersBulk(batchId, mappings, reason, sessionToken) {
-  if (!validateSession(sessionToken)) {
-    throw new Error("Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.");
-  }
+  requireAdminAuthorization_(sessionToken);
   const cleanBatchId = String(batchId || "").trim();
   if (!cleanBatchId) throw new Error("Pilih batch terlebih dahulu.");
   if (!Array.isArray(mappings) || mappings.length === 0) {
@@ -745,9 +734,7 @@ function replaceQueueMembersBulk(batchId, mappings, reason, sessionToken) {
 }
 
 function updateQueueItemsBulk(batchId, mappings, sessionToken) {
-  if (!validateSession(sessionToken)) {
-    throw new Error("Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.");
-  }
+  requireAdminAuthorization_(sessionToken);
   return updateQueueItemsBulk_(batchId, mappings, sessionToken);
 }
 
@@ -904,9 +891,7 @@ function updateQueueItemsBulk_(batchId, mappings, sessionToken) {
  * @param {string} sessionToken - Token sesi admin dari frontend
  */
 function cancelOrSkipQueue(queueId, reason, sessionToken) {
-  if (sessionToken !== undefined && !validateSession(sessionToken)) {
-    throw new Error("Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.");
-  }
+  requireAdminAuthorization_(sessionToken);
   const db = getDatabase();
   const sheet = db.getSheetByName(CONFIG.SHEETS.ANTRIAN_DISTRIBUSI);
   const values = sheet.getDataRange().getValues();

@@ -23,6 +23,7 @@ const CONFIG = {
     PRODUK: "PRODUK",
     BARANG_MASUK: "BARANG_MASUK",
     TRANSAKSI_PRODUK: "TRANSAKSI_PRODUK",
+    PESANAN_PRODUK: "PESANAN_PRODUK",
     PENGATURAN: "PENGATURAN"
   }
 };
@@ -41,6 +42,9 @@ const PUBLIC_ACTIONS = [
   "getMembers",
   "getMember",
   "getTransactions",
+  "getPublicProductPurchaseReport",
+  "getPublicProductOrderData",
+  "submitPublicProductOrder",
   "loginAdmin"
 ];
 
@@ -107,7 +111,13 @@ function validateSession(token) {
 
 /** Memvalidasi token admin yang dikirim dari browser. */
 function validateAdminSession(token) {
-  return { success: validateSession(token) };
+  if (!validateSession(token)) return { success: false, expiresInMs: 0 };
+  const expiresAt = Number(PropertiesService.getScriptProperties()
+    .getProperty(getAdminSessionPropertyKey(token)) || 0);
+  return {
+    success: true,
+    expiresInMs: Math.max(0, expiresAt - Date.now())
+  };
 }
 
 /**
@@ -118,6 +128,13 @@ function isAuthorized(data) {
   if (data.apiKey && validateApiKey(data.apiKey)) return true;
   if (data.sessionToken && validateSession(data.sessionToken)) return true;
   return false;
+}
+
+function requireAdminAuthorization_(credentials) {
+  const data = typeof credentials === "string" ? { sessionToken: credentials } : (credentials || {});
+  if (!validateSession(data.sessionToken) && !validateApiKey(data.apiKey)) {
+    throw new Error("Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.");
+  }
 }
 
 /**
@@ -185,7 +202,9 @@ function doPost(e) {
  * Helper untuk menyisipkan konten berkas HTML terpisah (include)
  */
 function include(filename) {
-  return HtmlService.createHtmlOutputFromFile("views/" + filename).getContent();
+  const template = HtmlService.createTemplateFromFile("views/" + filename);
+  template.webAppUrl = ScriptApp.getService().getUrl();
+  return template.evaluate().getContent();
 }
 
 /**
@@ -205,14 +224,19 @@ function getDatabase() {
     if (active) return active;
   } catch (e) {}
 
-  throw new Error("ID Spreadsheet belum disetel. Jalankan setupDatabase() atau setel properti 'SPREADSHEET_ID'.");
+  throw new Error("ID Spreadsheet belum disetel. Jalankan setupDatabase_() dari Apps Script Editor atau setel properti 'SPREADSHEET_ID'.");
 }
 
 /**
  * Fungsi Setup Inisialisasi Database Google Spreadsheet
- * Membuat 9 sheet tabel jika belum ada dan mengisi konfigurasi awal.
+ * Membuat sheet tabel jika belum ada dan mengisi konfigurasi awal.
  */
-function setupDatabase(spreadsheetId) {
+function setupDatabase(spreadsheetId, credentials) {
+  requireAdminAuthorization_(credentials);
+  return setupDatabase_(spreadsheetId);
+}
+
+function setupDatabase_(spreadsheetId) {
   let ss;
   if (spreadsheetId) {
     PropertiesService.getScriptProperties().setProperty("SPREADSHEET_ID", spreadsheetId);
@@ -292,12 +316,14 @@ function setupDatabase(spreadsheetId) {
   let sheetProduk = ss.getSheetByName(CONFIG.SHEETS.PRODUK);
   if (!sheetProduk) {
     sheetProduk = ss.insertSheet(CONFIG.SHEETS.PRODUK);
-    sheetProduk.getRange(1, 1, 1, 10).setValues([[
+    sheetProduk.getRange(1, 1, 1, 12).setValues([[
       "id_produk", "nama_produk", "kategori", "tipe_produk", "satuan",
-      "harga_jual", "stok", "status_aktif", "dibuat_pada", "diperbarui_pada"
+      "harga_jual", "stok", "status_aktif", "dibuat_pada", "diperbarui_pada",
+      "bisa_dipesan", "maks_pesanan"
     ]]).setFontWeight("bold").setBackground("#0F766E").setFontColor("#FFFFFF");
     sheetProduk.setFrozenRows(1);
   }
+  ensureProductOrderMetadata_(sheetProduk);
 
   // 6. Sheet BARANG_MASUK
   let sheetBarangMasuk = ss.getSheetByName(CONFIG.SHEETS.BARANG_MASUK);
@@ -322,7 +348,18 @@ function setupDatabase(spreadsheetId) {
     sheetTrxProduk.setFrozenRows(1);
   }
 
-  // 8. Sheet PENGATURAN
+  // 8. Sheet PESANAN_PRODUK
+  let sheetPesananProduk = ss.getSheetByName(CONFIG.SHEETS.PESANAN_PRODUK);
+  if (!sheetPesananProduk) {
+    sheetPesananProduk = ss.insertSheet(CONFIG.SHEETS.PESANAN_PRODUK);
+    sheetPesananProduk.getRange(1, 1, 1, PRODUCT_SHEET_HEADERS.PESANAN_PRODUK.length)
+      .setValues([PRODUCT_SHEET_HEADERS.PESANAN_PRODUK])
+      .setFontWeight("bold").setBackground("#C2410C").setFontColor("#FFFFFF");
+    sheetPesananProduk.setFrozenRows(1);
+  }
+  getPublicProductOrderSheet_();
+
+  // 9. Sheet PENGATURAN
   let sheetConfig = ss.getSheetByName(CONFIG.SHEETS.PENGATURAN);
   if (!sheetConfig) {
     sheetConfig = ss.insertSheet(CONFIG.SHEETS.PENGATURAN);
@@ -349,18 +386,16 @@ function setupDatabase(spreadsheetId) {
 /**
  * Mendapatkan PIN Admin dari sheet PENGATURAN
  */
-function getAdminPin() {
-  try {
-    const db = getDatabase();
-    const sheet = db.getSheetByName(CONFIG.SHEETS.PENGATURAN);
-    if (!sheet) return "123456";
-    const values = sheet.getDataRange().getValues();
-    for (let i = 1; i < values.length; i++) {
-      if (String(values[i][0]).toUpperCase() === "ADMIN_PIN") {
-        return String(values[i][1]).trim();
-      }
+function getAdminPin_() {
+  const db = getDatabase();
+  const sheet = db.getSheetByName(CONFIG.SHEETS.PENGATURAN);
+  if (!sheet) return "123456";
+  const values = sheet.getDataRange().getValues();
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][0]).toUpperCase() === "ADMIN_PIN") {
+      return String(values[i][1]).trim();
     }
-  } catch (e) {}
+  }
   return "123456";
 }
 
@@ -430,9 +465,7 @@ function getAppSettings() {
  * Simpan identitas koperasi dan logo base64 pada sheet PENGATURAN.
  */
 function saveCooperativeSettings(name, logoDataUrl, sessionToken) {
-  if (!validateSession(sessionToken)) {
-    return { success: false, message: "Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.", code: 403 };
-  }
+  requireAdminAuthorization_(sessionToken);
 
   const cooperativeName = String(name || "").trim();
   if (cooperativeName.length < 3 || cooperativeName.length > 100) {
@@ -460,7 +493,7 @@ function saveCooperativeSettings(name, logoDataUrl, sessionToken) {
   }
 
   const sheet = getDatabase().getSheetByName(CONFIG.SHEETS.PENGATURAN);
-  if (!sheet) throw new Error("Sheet PENGATURAN belum tersedia. Jalankan setupDatabase() terlebih dahulu.");
+  if (!sheet) throw new Error("Sheet PENGATURAN belum tersedia. Jalankan setupDatabase_() terlebih dahulu.");
   const values = sheet.getDataRange().getValues();
   const rowByKey = {};
   for (let i = 1; i < values.length; i++) {
@@ -504,15 +537,13 @@ function saveCooperativeSettings(name, logoDataUrl, sessionToken) {
 }
 
 function saveCumulativeVisibilitySetting(showCumulative, sessionToken) {
-  if (!validateSession(sessionToken)) {
-    return { success: false, message: "Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.", code: 403 };
-  }
+  requireAdminAuthorization_(sessionToken);
   if (showCumulative !== true && showCumulative !== false && showCumulative !== "true" && showCumulative !== "false") {
     return { success: false, message: "Pilihan tampilan total kumulatif tidak valid." };
   }
 
   const sheet = getDatabase().getSheetByName(CONFIG.SHEETS.PENGATURAN);
-  if (!sheet) throw new Error("Sheet PENGATURAN belum tersedia. Jalankan setupDatabase() terlebih dahulu.");
+  if (!sheet) throw new Error("Sheet PENGATURAN belum tersedia. Jalankan setupDatabase_() terlebih dahulu.");
   const values = sheet.getDataRange().getValues();
   let settingRow = -1;
   for (let i = 1; i < values.length; i++) {
@@ -538,7 +569,7 @@ function saveCumulativeVisibilitySetting(showCumulative, sessionToken) {
  * yang tahan terhadap CacheService eviction.
  */
 function loginAdmin(pinInput) {
-  const currentPin = getAdminPin();
+  const currentPin = getAdminPin_();
   const cleanInput = String(pinInput || "").trim();
 
   if (cleanInput === currentPin) {
@@ -571,7 +602,8 @@ function loginAdmin(pinInput) {
       message: "Login Admin berhasil!",
       role: "ADMIN",
       adminName: "Pengurus KDMP Desa Gulun",
-      token: token
+      token: token,
+      expiresInMs: sessionTtlSeconds * 1000
     };
   }
 
@@ -584,15 +616,18 @@ function loginAdmin(pinInput) {
 /**
  * Logout Admin - mencabut sesi dari Script Properties dan CacheService.
  */
-function logoutAdmin(token) {
-  if (token) {
-    try {
-      PropertiesService.getScriptProperties().deleteProperty(getAdminSessionPropertyKey(token));
-      const cache = CacheService.getScriptCache();
-      cache.remove("SESSION_" + String(token).trim());
-    } catch (e) {
-      console.error("Gagal menghapus session:", e);
-    }
+function logoutAdmin(credentials) {
+  const data = typeof credentials === "string" ? { sessionToken: credentials } : (credentials || {});
+  requireAdminAuthorization_(data);
+  const token = data.sessionToken;
+  if (!token) throw new Error("Token sesi admin diperlukan untuk keluar.");
+  try {
+    PropertiesService.getScriptProperties().deleteProperty(getAdminSessionPropertyKey(token));
+    const cache = CacheService.getScriptCache();
+    cache.remove("SESSION_" + String(token).trim());
+  } catch (e) {
+    console.error("Gagal menghapus session:", e);
+    throw new Error("Sesi admin gagal dicabut. Silakan coba logout kembali.");
   }
   return { success: true, message: "Anda telah keluar dari sesi admin." };
 }
@@ -600,8 +635,9 @@ function logoutAdmin(token) {
 /**
  * Mengubah PIN Admin
  */
-function changeAdminPin(oldPin, newPin) {
-  const currentPin = getAdminPin();
+function changeAdminPin(oldPin, newPin, credentials) {
+  requireAdminAuthorization_(credentials);
+  const currentPin = getAdminPin_();
   if (String(oldPin).trim() !== currentPin) {
     return { success: false, message: "PIN lama tidak sesuai." };
   }
@@ -639,9 +675,7 @@ function changeAdminPin(oldPin, newPin) {
  * @param {string} sessionToken - Token sesi admin dari frontend (parameter ke-2)
  */
 function importMembersFromReference(customSheetName, sessionToken) {
-  if (sessionToken !== undefined && !validateSession(sessionToken)) {
-    return { success: false, message: "Unauthorized: Sesi admin tidak valid atau sudah kedaluwarsa.", code: 403 };
-  }
+  requireAdminAuthorization_(sessionToken);
   const refId = PropertiesService.getScriptProperties().getProperty("REFERENCE_SHEET_ID");
   if (!refId) {
     throw new Error("Script Property REFERENCE_SHEET_ID belum diatur. Tambahkan ID spreadsheet referensi di Project Settings.");

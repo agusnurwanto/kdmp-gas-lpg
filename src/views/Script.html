@@ -20,10 +20,21 @@
   let publicQueueCache = [];
   let publicQueueCacheBatchId = "";
   let publicQueueRequestId = 0;
+  let publicOrderRequestId = 0;
+  let publicOrderCache = null;
+  let publicOrderSort = { key: "dibuat_pada", direction: 1 };
+  let pendingPublicOrderPickup = null;
+  let publicProductReportRequestId = 0;
   let isAdmin = false;
   let isHandlingExpiredSession = false;
   let salesImportState = null;
   let activeServerRequests = 0;
+  let adminSessionExpiryTimer = null;
+  let routeEventsInitialized = false;
+  let routeReady = false;
+  let authReady = false;
+  let currentRouteHash = "";
+  let routeChangedSinceInit = false;
   let settingsCacheTimer = null;
   let localLogoPreviewUrl = "";
   let disabledButtonsDuringRequest = [];
@@ -102,6 +113,12 @@
           }
           const ok = function () {
             try {
+              const response = arguments[0];
+              if (isAdminAuthorizationFailure(response)) {
+                clearExpiredAdminSession("Sesi admin berakhir. Anda dialihkan ke halaman publik.");
+                complete();
+                return;
+              }
               if (successHandler) successHandler.apply(null, arguments);
             } finally {
               complete();
@@ -109,7 +126,9 @@
           };
           const fail = function (error) {
             try {
-              if (failureHandler) failureHandler.apply(null, arguments);
+              if (isAdminSessionError(error)) {
+                clearExpiredAdminSession("Sesi admin berakhir. Anda dialihkan ke halaman publik.");
+              } else if (failureHandler) failureHandler.apply(null, arguments);
               else {
                 console.error("Apps Script request failed:", error);
                 showToast(error && error.message ? error.message : "Permintaan ke server gagal.", true);
@@ -132,6 +151,16 @@
   }
 
   const appScript = { get run() { return trackedGoogleScriptRun(); } };
+
+  function isAdminSessionError(error) {
+    const message = error && error.message ? error.message : String(error || "");
+    return Number(error && error.code) === 403 ||
+      /unauthorized|sesi admin.*(berakhir|tidak valid|kedaluwarsa)/i.test(message);
+  }
+
+  function isAdminAuthorizationFailure(response) {
+    return Boolean(response && response.success === false && isAdminSessionError(response));
+  }
 
   function readCachedAppSettings() {
     try {
@@ -171,6 +200,33 @@
     initSalesImportControls();
     initCooperativeSettingsControls();
     initProductDateDefaults();
+    if (!routeEventsInitialized) {
+      window.addEventListener("hashchange", handleBrowserRouteChange);
+      window.addEventListener("popstate", handleBrowserRouteChange);
+      if (usesAppsScriptHistory()) {
+        window.google.script.history.setChangeHandler(function (event) {
+          currentRouteHash = String(event && event.location && event.location.hash || "").replace(/^#/, "");
+          routeChangedSinceInit = true;
+          routeReady = true;
+          restoreTabFromHash();
+        });
+        window.google.script.url.getLocation(function (location) {
+          if (!routeChangedSinceInit) {
+            const routeParameters = location && location.parameter;
+            currentRouteHash = String(
+              routeParameters && routeParameters.page || location && location.hash || ""
+            ).replace(/^#/, "");
+          }
+          routeReady = true;
+          restoreTabFromHash();
+        });
+      } else {
+        currentRouteHash = window.location.hash.slice(1);
+        routeReady = true;
+        routeChangedSinceInit = true;
+      }
+      routeEventsInitialized = true;
+    }
     initApp();
   });
 
@@ -224,15 +280,43 @@
   function clearExpiredAdminSession(message) {
     if (isHandlingExpiredSession) return;
     isHandlingExpiredSession = true;
+    clearAdminSessionExpiryTimer();
     sessionStorage.removeItem("KDMP_ADMIN_TOKEN");
     isAdmin = false;
     adminDataLoaded = false;
     updateAuthUI();
+    document.querySelectorAll(".modal-backdrop.show").forEach(function (modal) {
+      modal.classList.remove("show");
+    });
     showToast(message || "Sesi admin berakhir. Silakan login kembali.", true);
-    setTimeout(function () {
-      if (!isHandlingExpiredSession) return;
-      switchTab("tab-public-home");
-    }, 1200);
+    replaceTabHash("tab-public-home");
+    switchTab("tab-public-home", false);
+  }
+
+  function clearAdminSessionExpiryTimer() {
+    if (adminSessionExpiryTimer) {
+      clearTimeout(adminSessionExpiryTimer);
+      adminSessionExpiryTimer = null;
+    }
+  }
+
+  function scheduleAdminSessionExpiry(expiresInMs) {
+    clearAdminSessionExpiryTimer();
+    const remaining = Number(expiresInMs);
+    if (!Number.isFinite(remaining) || remaining <= 0) {
+      clearExpiredAdminSession("Sesi admin telah berakhir. Anda dialihkan ke halaman publik.");
+      return;
+    }
+    const maxTimeout = 2147483647;
+    const timeout = Math.min(remaining, maxTimeout);
+    adminSessionExpiryTimer = setTimeout(function () {
+      adminSessionExpiryTimer = null;
+      if (remaining > timeout) {
+        scheduleAdminSessionExpiry(remaining - timeout);
+        return;
+      }
+      clearExpiredAdminSession("Sesi admin telah berakhir. Anda dialihkan ke halaman publik.");
+    }, timeout);
   }
 
   function applySettingsToUI() {
@@ -532,7 +616,12 @@
     const token = sessionStorage.getItem("KDMP_ADMIN_TOKEN");
     isAdmin = false;
     updateAuthUI();
-    if (!token) return;
+    if (!token) {
+      clearAdminSessionExpiryTimer();
+      authReady = true;
+      restoreTabFromHash();
+      return;
+    }
 
     appScript.run
       .withSuccessHandler(function (result) {
@@ -540,9 +629,13 @@
           clearExpiredAdminSession("Sesi admin tidak valid atau sudah berakhir. Silakan login kembali.");
           return;
         }
+        scheduleAdminSessionExpiry(result.expiresInMs);
+        if (isHandlingExpiredSession) return;
         isAdmin = true;
+        authReady = true;
         updateAuthUI();
         loadAdminDataOnce();
+        restoreTabFromHash();
       })
       .withFailureHandler(function (error) {
         clearExpiredAdminSession(error && error.message ? error.message : "Sesi admin tidak dapat diverifikasi. Silakan login kembali.");
@@ -587,6 +680,10 @@
     updateDatabaseRestoreButton();
     // Setelah update auth, render ulang tabel laporan jika ada cache
     if (allMembersCache.length > 0) renderReportTable(allMembersCache);
+    if (document.getElementById("tab-public-orders") &&
+        document.getElementById("tab-public-orders").classList.contains("active")) {
+      loadPublicProductOrderData();
+    }
   }
 
   function openLoginModal() {
@@ -609,8 +706,10 @@
       .withSuccessHandler(function (res) {
         if (res.success) {
           sessionStorage.setItem("KDMP_ADMIN_TOKEN", res.token);
-          isAdmin = true;
           isHandlingExpiredSession = false;
+          scheduleAdminSessionExpiry(res.expiresInMs);
+          if (isHandlingExpiredSession) return;
+          isAdmin = true;
           adminDataLoaded = false;
           closeModal("modal-login");
           updateAuthUI();
@@ -635,10 +734,12 @@
     if (token) {
       appScript.run.logoutAdmin(token);
     }
+    clearAdminSessionExpiryTimer();
     sessionStorage.removeItem("KDMP_ADMIN_TOKEN");
     isAdmin = false;
     updateAuthUI();
-    switchTab("tab-public-home");
+    replaceTabHash("tab-public-home");
+    switchTab("tab-public-home", false);
     showToast("Anda telah keluar dari mode admin.");
   }
 
@@ -670,9 +771,9 @@
         }
       })
       .withFailureHandler(function (err) {
-        showToast(err.message, true);
+        if (!handleAdminRequestError(err)) showToast(err.message, true);
       })
-      .changeAdminPin(oldPin, newPin);
+      .changeAdminPin(oldPin, newPin, getAdminToken());
   }
 
   // ==========================================
@@ -682,28 +783,92 @@
   // Tab yang hanya boleh diakses admin
   var ADMIN_ONLY_TABS = ["tab-queue", "tab-members", "tab-sales-import", "tab-products", "tab-settings"];
 
-  function switchTab(tabId) {
+  function usesAppsScriptHistory() {
+    return Boolean(window.google && window.google.script && window.google.script.history);
+  }
+
+  function handleBrowserRouteChange() {
+    if (!usesAppsScriptHistory()) {
+      currentRouteHash = window.location.hash.slice(1);
+      routeChangedSinceInit = true;
+      routeReady = true;
+    }
+    restoreTabFromHash();
+  }
+
+  function replaceTabHash(tabId) {
+    currentRouteHash = tabId;
+    if (usesAppsScriptHistory()) {
+      routeChangedSinceInit = true;
+      window.google.script.history.replace({}, null, tabId);
+      return;
+    }
+    const baseUrl = window.location.href.split("#")[0];
+    window.history.replaceState(null, "", baseUrl + "#" + tabId);
+  }
+
+  function restoreTabFromHash() {
+    if (!routeReady || !authReady) return;
+    const requestedTabId = currentRouteHash || window.location.hash.slice(1);
+    const requestedTab = document.getElementById(requestedTabId);
+    const tabId = requestedTab && requestedTab.classList.contains("tab-pane")
+      ? requestedTabId
+      : "tab-public-home";
+    if (!requestedTab || !requestedTabId) replaceTabHash(tabId);
+
+    if (ADMIN_ONLY_TABS.indexOf(tabId) !== -1 && !isAdmin) {
+      replaceTabHash("tab-public-home");
+      if (!document.getElementById("tab-public-home").classList.contains("active")) {
+        switchTab("tab-public-home", false);
+      }
+      return;
+    }
+    if (document.getElementById(tabId).classList.contains("active")) return;
+    switchTab(tabId, false);
+  }
+
+  function switchTab(tabId, updateUrl) {
+    const targetTab = document.getElementById(tabId);
+    if (!targetTab || !targetTab.classList.contains("tab-pane")) return;
+
     // Validasi hak akses jika tab admin-only dibuka oleh tamu
     if (ADMIN_ONLY_TABS.indexOf(tabId) !== -1 && !isAdmin) {
       openLoginModal();
       return;
     }
 
-    document.querySelectorAll(".tab-pane").forEach(function (el) { el.classList.remove("active"); });
-    document.querySelectorAll(".tab-btn").forEach(function (el) { el.classList.remove("active"); });
+    if (updateUrl !== false && currentRouteHash !== tabId) {
+      currentRouteHash = tabId;
+      if (usesAppsScriptHistory()) {
+        routeChangedSinceInit = true;
+        window.google.script.history.push({}, null, tabId);
+      } else {
+        window.location.hash = tabId;
+      }
+    }
 
-    var targetTab = document.getElementById(tabId);
-    if (targetTab) targetTab.classList.add("active");
+    document.querySelectorAll(".tab-pane").forEach(function (el) { el.classList.remove("active"); });
+    document.querySelectorAll(".tab-btn").forEach(function (el) {
+      el.classList.remove("active");
+      el.removeAttribute("aria-current");
+    });
+
+    targetTab.classList.add("active");
 
     var activeBtn = Array.from(document.querySelectorAll(".tab-btn")).find(function (btn) {
-      return btn.getAttribute("onclick") && btn.getAttribute("onclick").includes(tabId);
+      return btn.dataset.tabTarget === tabId;
     });
-    if (activeBtn) activeBtn.classList.add("active");
+    if (activeBtn) {
+      activeBtn.classList.add("active");
+      activeBtn.setAttribute("aria-current", "page");
+    }
 
     var navMenu = document.querySelector(".nav-menu");
     if (navMenu && window.matchMedia("(max-width: 768px)").matches) navMenu.open = false;
 
     if (tabId === "tab-public-home") loadPublicData();
+    if (tabId === "tab-public-orders") loadPublicProductOrderData();
+    if (tabId === "tab-public-product-report") loadPublicProductPurchaseReport();
     if (tabId === "tab-dashboard") loadDashboardData();
     if (tabId === "tab-members" && isAdmin) loadMembersData();
     if (tabId === "tab-queue" && isAdmin && selectedBatchId) loadQueueData();
@@ -741,6 +906,531 @@
     if (!batch) return "-";
     const date = batch.tgl_jadwal || "-";
     return batch.hari && batch.hari !== "-" ? batch.hari + ", " + date : date;
+  }
+
+  function loadPublicProductOrderData(productId) {
+    const requestId = ++publicOrderRequestId;
+    const productSelect = document.getElementById("public-order-product");
+    const selectedId = productId || (productSelect ? productSelect.value : "");
+    const memberId = document.getElementById("public-order-member").value;
+    const includeCompleted = isAdmin && document.getElementById("public-order-include-completed").checked;
+    appScript.run
+      .withSuccessHandler(function (data) {
+        if (requestId !== publicOrderRequestId) return;
+        if (!data || !data.success) {
+          showToast(data && data.message ? data.message : "Data pemesanan produk tidak dapat dimuat.", true);
+          return;
+        }
+        renderPublicProductOrderData(data, memberId);
+      })
+      .withFailureHandler(function (error) {
+        if (requestId !== publicOrderRequestId) return;
+        showToast(error && error.message ? error.message : "Data pemesanan produk tidak dapat dimuat.", true);
+      })
+      .getPublicProductOrderData(selectedId, {
+        sessionToken: isAdmin ? getAdminToken() : "",
+        includeCompleted: includeCompleted
+      });
+  }
+
+  function loadPublicProductPurchaseReport(productId) {
+    const requestId = ++publicProductReportRequestId;
+    const productSelect = document.getElementById("public-product-report-select");
+    const selectedId = productId || (productSelect ? productSelect.value : "");
+    const list = document.getElementById("public-product-report-list");
+    if (list) {
+      list.innerHTML = '<tr><td colspan="5" style="text-align: center; padding: 24px; color: var(--text-muted);">Memuat laporan pembelian...</td></tr>';
+    }
+
+    appScript.run
+      .withSuccessHandler(function (data) {
+        if (requestId !== publicProductReportRequestId) return;
+        if (!data || !data.success) {
+          showToast(data && data.message ? data.message : "Laporan pembelian produk tidak dapat dimuat.", true);
+          if (list) {
+            list.innerHTML = '<tr><td colspan="5" style="text-align: center; padding: 24px; color: var(--danger);">Laporan tidak dapat dimuat. Silakan segarkan kembali.</td></tr>';
+          }
+          return;
+        }
+        renderPublicProductPurchaseReport(data);
+      })
+      .withFailureHandler(function (error) {
+        if (requestId !== publicProductReportRequestId) return;
+        showToast(error && error.message ? error.message : "Laporan pembelian produk tidak dapat dimuat.", true);
+        if (list) {
+          list.innerHTML = '<tr><td colspan="5" style="text-align: center; padding: 24px; color: var(--danger);">Laporan tidak dapat dimuat. Silakan segarkan kembali.</td></tr>';
+        }
+      })
+      .getPublicProductPurchaseReport(selectedId);
+  }
+
+  function onPublicProductReportChange() {
+    loadPublicProductPurchaseReport(document.getElementById("public-product-report-select").value);
+  }
+
+  function renderPublicProductPurchaseReport(data) {
+    const productSelect = document.getElementById("public-product-report-select");
+    const products = Array.isArray(data.products) ? data.products : [];
+    const selectedProduct = data.selectedProduct;
+    const buyersCount = document.getElementById("public-product-report-buyers");
+    const transactionsCount = document.getElementById("public-product-report-transactions");
+    const quantityTotal = document.getElementById("public-product-report-quantity");
+    const quantityUnit = document.getElementById("public-product-report-unit");
+    const caption = document.getElementById("public-product-report-caption");
+    const list = document.getElementById("public-product-report-list");
+
+    if (!selectedProduct) {
+      productSelect.innerHTML = '<option value="">Belum ada produk yang menerima pesanan</option>';
+      productSelect.disabled = true;
+      buyersCount.textContent = "0";
+      transactionsCount.textContent = "0";
+      quantityTotal.textContent = "0";
+      quantityUnit.textContent = "Belum ada pembelian";
+      caption.textContent = "Belum ada produk aktif yang menerima pesanan.";
+      list.innerHTML = '<tr><td colspan="5" style="text-align: center; padding: 24px; color: var(--text-muted);">Belum ada data pembelian produk.</td></tr>';
+      return;
+    }
+
+    productSelect.disabled = false;
+    productSelect.innerHTML = products.map(function (product) {
+      return '<option value="' + escapeProductHtml(product.id_produk) + '"' +
+        (product.id_produk === selectedProduct.id_produk ? " selected" : "") + ">" +
+        escapeProductHtml(product.nama_produk) + "</option>";
+    }).join("");
+    buyersCount.textContent = Number(data.total_pembeli || 0).toLocaleString("id-ID");
+    transactionsCount.textContent = Number(data.total_transaksi || 0).toLocaleString("id-ID");
+
+    const totalsByUnit = data.total_per_satuan || {};
+    const quantitySummary = Object.keys(totalsByUnit).sort().map(function (unit) {
+      return Number(totalsByUnit[unit] || 0).toLocaleString("id-ID") + " " + unit;
+    });
+    quantityTotal.textContent = quantitySummary.length ? quantitySummary.join(" · ") : "0";
+    quantityUnit.textContent = "Pembelian untuk " + selectedProduct.nama_produk;
+    caption.textContent = "Rekap hanya mencakup pesanan " + selectedProduct.nama_produk +
+      " yang berstatus Sudah diambil atau Selesai.";
+
+    const buyers = Array.isArray(data.pembeli) ? data.pembeli : [];
+    if (!buyers.length) {
+      list.innerHTML = '<tr><td colspan="5" style="text-align: center; padding: 24px; color: var(--text-muted);">Belum ada pembelian untuk produk ini.</td></tr>';
+      return;
+    }
+    list.innerHTML = buyers.map(function (buyer) {
+      const quantities = Object.keys(buyer.jumlah_per_satuan || {}).sort().map(function (unit) {
+        return Number(buyer.jumlah_per_satuan[unit] || 0).toLocaleString("id-ID") + " " + unit;
+      });
+      return "<tr>" +
+        "<td>" + escapeProductHtml(buyer.nama_pemesan || "—") + "</td>" +
+        "<td>" + escapeProductHtml(buyer.id_anggota || "—") + "</td>" +
+        "<td>" + escapeProductHtml(buyer.rt_rw || "—") + "</td>" +
+        '<td style="text-align: center;">' + Number(buyer.jumlah_transaksi || 0).toLocaleString("id-ID") + "</td>" +
+        '<td style="text-align: right;">' + (quantities.length ? quantities.map(escapeProductHtml).join(" · ") : "0") + "</td>" +
+        "</tr>";
+    }).join("");
+  }
+
+  function onPublicOrderProductChange() {
+    const quantity = document.getElementById("public-order-quantity");
+    if (quantity) quantity.value = "1";
+    loadPublicProductOrderData(document.getElementById("public-order-product").value);
+  }
+
+  function renderPublicProductOrderData(data, preferredMemberId) {
+    publicOrderCache = data;
+    const products = Array.isArray(data.products) ? data.products : [];
+    const members = Array.isArray(data.members) ? data.members : [];
+    const productSelect = document.getElementById("public-order-product");
+    const memberInput = document.getElementById("public-order-member-search");
+    const memberIdInput = document.getElementById("public-order-member");
+    const quantityInput = document.getElementById("public-order-quantity");
+    const filterWrap = document.getElementById("public-order-completed-filter-wrap");
+    const selectedProduct = data.selectedProduct;
+    if (filterWrap) filterWrap.style.display = isAdmin ? "inline-flex" : "none";
+    if (!selectedProduct) {
+      productSelect.innerHTML = '<option value="">Tidak ada produk yang menerima pesanan</option>';
+      memberIdInput.value = "";
+      memberInput.value = "";
+      document.getElementById("public-order-member-selected").textContent = "";
+      document.getElementById("public-order-member-suggestions").style.display = "none";
+      quantityInput.value = "1";
+      quantityInput.disabled = true;
+      document.getElementById("public-order-submit").disabled = true;
+      document.getElementById("public-order-limit").textContent = "Belum ada produk aktif yang dapat dipesan.";
+      document.getElementById("public-order-total").textContent = "0";
+      document.getElementById("public-order-total-unit").textContent = "";
+      document.getElementById("public-order-stock").textContent = "—";
+      document.getElementById("public-order-stock-unit").textContent = "";
+      document.getElementById("public-order-caption").textContent = "Tidak ada produk yang tersedia untuk dipesan.";
+      document.getElementById("public-order-list").innerHTML =
+        '<tr><td colspan="8" style="text-align: center; padding: 24px; color: var(--text-muted);">Belum ada produk yang menerima pesanan.</td></tr>';
+      updatePublicOrderSortIndicators();
+      return;
+    }
+
+    productSelect.innerHTML = products.map(function (product) {
+      return '<option value="' + escapeProductHtml(product.id_produk) + '"' +
+        (product.id_produk === selectedProduct.id_produk ? " selected" : "") + ">" +
+        escapeProductHtml(product.nama_produk) + "</option>";
+    }).join("");
+    if (preferredMemberId && members.some(function (member) { return member.id_anggota === preferredMemberId; })) {
+      const selectedMember = members.find(function (member) { return member.id_anggota === preferredMemberId; });
+      memberIdInput.value = selectedMember.id_anggota;
+      memberInput.value = selectedMember.nama_lengkap + " — " + (selectedMember.rt_rw || "Alamat tidak tersedia");
+      document.getElementById("public-order-member-selected").textContent = "Alamat: " + (selectedMember.rt_rw || "—");
+    } else {
+      memberIdInput.value = "";
+      memberInput.value = "";
+      document.getElementById("public-order-member-selected").textContent = "";
+    }
+    document.getElementById("public-order-submit").disabled = !memberIdInput.value;
+    quantityInput.disabled = false;
+    quantityInput.max = String(selectedProduct.maks_pesanan);
+    if (!Number.isSafeInteger(Number(quantityInput.value)) || Number(quantityInput.value) < 1 ||
+        Number(quantityInput.value) > selectedProduct.maks_pesanan) {
+      quantityInput.value = "1";
+    }
+    document.getElementById("public-order-limit").textContent =
+      "Maksimal " + Number(selectedProduct.maks_pesanan).toLocaleString("id-ID") + " " + selectedProduct.satuan + " per anggota.";
+    document.getElementById("public-order-total").textContent =
+      Number(data.total_pesanan || 0).toLocaleString("id-ID");
+    document.getElementById("public-order-total-unit").textContent =
+      selectedProduct.satuan + " dipesan untuk " + selectedProduct.nama_produk;
+    if (selectedProduct.tipe_produk === "BARANG") {
+      document.getElementById("public-order-stock").textContent =
+        Number(selectedProduct.stok || 0).toLocaleString("id-ID");
+      document.getElementById("public-order-stock-unit").textContent =
+        selectedProduct.satuan + " " + selectedProduct.nama_produk;
+    } else {
+      document.getElementById("public-order-stock").textContent = "—";
+      document.getElementById("public-order-stock-unit").textContent = "Produk layanan tidak menggunakan stok.";
+    }
+    document.getElementById("public-order-caption").textContent =
+      "Pemesan untuk " + selectedProduct.nama_produk + " (" + selectedProduct.satuan + ").";
+    renderPublicOrderTable(data);
+    if (memberIdInput.value) document.getElementById("public-order-submit").disabled = members.length === 0;
+  }
+
+  function searchPublicOrderMembers() {
+    const input = document.getElementById("public-order-member-search");
+    const memberId = document.getElementById("public-order-member");
+    const selected = document.getElementById("public-order-member-selected");
+    const query = input.value.trim().toLocaleLowerCase("id");
+    memberId.value = "";
+    selected.textContent = "";
+    const results = document.getElementById("public-order-member-suggestions");
+    const members = publicOrderCache && Array.isArray(publicOrderCache.members) ? publicOrderCache.members : [];
+    if (!query) {
+      results.style.display = "none";
+      document.getElementById("public-order-submit").disabled = true;
+      return;
+    }
+    const matches = members.filter(function (member) {
+      return (member.nama_lengkap || "").toLocaleLowerCase("id").includes(query) ||
+        (member.rt_rw || "").toLocaleLowerCase("id").includes(query);
+    }).slice(0, 10);
+    results.replaceChildren();
+    matches.forEach(function (member) {
+      const option = document.createElement("button");
+      option.type = "button";
+      option.setAttribute("role", "option");
+      option.style.cssText = "display:block;width:100%;text-align:left;padding:9px 12px;border:0;border-bottom:1px solid var(--border-color);background:white;cursor:pointer;";
+      const name = document.createElement("strong");
+      name.textContent = member.nama_lengkap;
+      const address = document.createElement("span");
+      address.textContent = " — " + (member.rt_rw || "Alamat tidak tersedia");
+      option.appendChild(name);
+      option.appendChild(address);
+      option.addEventListener("mousedown", function (event) {
+        event.preventDefault();
+        selectPublicOrderMember(member.id_anggota);
+      });
+      results.appendChild(option);
+    });
+    if (!matches.length) {
+      const empty = document.createElement("div");
+      empty.textContent = "Anggota tidak ditemukan.";
+      empty.style.cssText = "padding:9px 12px;color:var(--text-muted);";
+      results.appendChild(empty);
+    }
+    results.style.display = "block";
+  }
+
+  function selectPublicOrderMember(memberId) {
+    const members = publicOrderCache && Array.isArray(publicOrderCache.members) ? publicOrderCache.members : [];
+    const member = members.find(function (item) { return item.id_anggota === memberId; });
+    if (!member) return;
+    document.getElementById("public-order-member").value = member.id_anggota;
+    document.getElementById("public-order-member-search").value =
+      member.nama_lengkap + " — " + (member.rt_rw || "Alamat tidak tersedia");
+    document.getElementById("public-order-member-selected").textContent =
+      "Alamat: " + (member.rt_rw || "—");
+    document.getElementById("public-order-member-suggestions").style.display = "none";
+    document.getElementById("public-order-submit").disabled = false;
+  }
+
+  function hidePublicOrderMemberSuggestions() {
+    setTimeout(function () {
+      const suggestions = document.getElementById("public-order-member-suggestions");
+      if (suggestions) suggestions.style.display = "none";
+    }, 150);
+  }
+
+  function getPublicOrderSortValue(order, key, index) {
+    if (key === "number") return Number(order._row_index || index + 1);
+    if (key === "jumlah") return Number(order.jumlah || 0);
+    return String(order[key] || "").toLocaleLowerCase("id");
+  }
+
+  function sortPublicOrders(key) {
+    if (publicOrderSort.key === key) publicOrderSort.direction *= -1;
+    else {
+      publicOrderSort.key = key;
+      publicOrderSort.direction = key === "dibuat_pada" ? 1 : 1;
+    }
+    renderPublicOrderTable(publicOrderCache);
+  }
+
+  function updatePublicOrderSortIndicators() {
+    document.querySelectorAll("[data-public-order-sort]").forEach(function (indicator) {
+      const key = indicator.getAttribute("data-public-order-sort");
+      indicator.textContent = publicOrderSort.key === key ? (publicOrderSort.direction === 1 ? "▲" : "▼") : "";
+    });
+  }
+
+  function renderPublicOrderTable(data) {
+    const list = document.getElementById("public-order-list");
+    if (!list || !data) return;
+    const orders = Array.isArray(data.orders) ? data.orders.slice() : [];
+    orders.sort(function (a, b) {
+      const left = getPublicOrderSortValue(a, publicOrderSort.key, 0);
+      const right = getPublicOrderSortValue(b, publicOrderSort.key, 0);
+      const comparison = typeof left === "number" && typeof right === "number"
+        ? left - right
+        : String(left).localeCompare(String(right), "id");
+      return comparison * publicOrderSort.direction ||
+        String(a.dibuat_pada || "").localeCompare(String(b.dibuat_pada || ""), "id");
+    });
+    const products = publicOrderCache && publicOrderCache.products || [];
+    const product = products.find(function (item) {
+      return publicOrderCache.selectedProduct && item.id_produk === publicOrderCache.selectedProduct.id_produk;
+    });
+    document.getElementById("public-order-total").textContent = Number(data.total_pesanan || 0).toLocaleString("id-ID");
+    if (!orders.length) {
+      list.innerHTML = '<tr><td colspan="8" style="text-align: center; padding: 24px; color: var(--text-muted);">Belum ada pesanan untuk produk ini.</td></tr>';
+      updatePublicOrderSortIndicators();
+      return;
+    }
+    list.innerHTML = orders.map(function (order, index) {
+      const statusLabel = order.status_pesanan === "SUDAH_DIAMBIL"
+        ? "Sudah diambil"
+        : order.status_pesanan === "SELESAI" ? "Selesai" : "Pesan";
+      const statusCell = isAdmin
+        ? '<select class="select-control" aria-label="Status pesanan" onchange="onPublicOrderStatusChange(\'' + escapeProductHtml(order.id_pesanan) + '\', this)">' +
+          '<option value="PESAN"' + (order.status_pesanan === "PESAN" ? " selected" : "") + (order.id_transaksi ? " disabled" : "") + '>Pesan</option>' +
+          '<option value="SUDAH_DIAMBIL"' + (order.status_pesanan === "SUDAH_DIAMBIL" ? " selected" : "") + '>Sudah diambil</option>' +
+          '<option value="SELESAI"' + (order.status_pesanan === "SELESAI" ? " selected" : "") + (order.id_transaksi ? "" : " disabled") + '>Selesai</option>' +
+          '</select>'
+        : escapeProductHtml(statusLabel);
+      const quantityCell = isAdmin
+        ? '<input class="input-text" aria-label="Jumlah pesanan" type="number" min="1" step="1" value="' + Number(order.jumlah) +
+          '" onchange="onPublicOrderQuantityChange(\'' + escapeProductHtml(order.id_pesanan) + '\', this)">'
+        : Number(order.jumlah).toLocaleString("id-ID") + " " + escapeProductHtml(order.satuan);
+      const pickupLabel = order.cara_pengambilan === "DIKIRIM" ? "Dikirim" : "Ambil sendiri";
+      return "<tr>" +
+        "<td>" + (index + 1).toLocaleString("id-ID") + "</td>" +
+        "<td>" + escapeProductHtml(order.dibuat_pada || "—") + "</td>" +
+        "<td>" + escapeProductHtml(order.nama_anggota) + "</td>" +
+        "<td>" + escapeProductHtml(order.alamat_anggota || "—") + "</td>" +
+        "<td>" + quantityCell + "</td>" +
+        "<td>" + statusCell + "</td>" +
+        "<td>" + pickupLabel + "</td>" +
+        "<td>" + escapeProductHtml(order.keterangan || "—") + "</td>" +
+        "</tr>";
+    }).join("");
+    if (product) {
+      document.getElementById("public-order-total-unit").textContent =
+        product.satuan + " dipesan untuk " + product.nama_produk;
+    }
+    updatePublicOrderSortIndicators();
+  }
+
+  function onPublicOrderCompletedFilterChange() {
+    if (!isAdmin) return;
+    loadPublicProductOrderData(document.getElementById("public-order-product").value);
+  }
+
+  function updateAdminProductOrder(orderId, changes, successMessage) {
+    if (!isAdmin || !getAdminToken()) {
+      showToast("Login admin diperlukan untuk mengubah status atau jumlah pesanan.", true);
+      loadPublicProductOrderData();
+      return;
+    }
+    appScript.run
+      .withSuccessHandler(function (result) {
+        if (!result || !result.success) {
+          showToast(result && result.message ? result.message : "Pesanan gagal diperbarui.", true);
+          loadPublicProductOrderData();
+          return;
+        }
+        showToast(successMessage || result.message);
+        loadPublicProductOrderData(document.getElementById("public-order-product").value);
+      })
+      .withFailureHandler(function (error) {
+        showToast(error && error.message ? error.message : "Pesanan gagal diperbarui.", true);
+        loadPublicProductOrderData(document.getElementById("public-order-product").value);
+      })
+      .updatePublicProductOrder(Object.assign({
+        id_pesanan: orderId,
+        sessionToken: getAdminToken()
+      }, changes));
+  }
+
+  function onPublicOrderQuantityChange(orderId, input) {
+    const order = publicOrderCache && publicOrderCache.orders.find(function (item) { return item.id_pesanan === orderId; });
+    const quantity = Number(input.value);
+    if (!order || !Number.isSafeInteger(quantity) || quantity <= 0) {
+      showToast("Jumlah pesanan harus bilangan bulat lebih dari nol.", true);
+      loadPublicProductOrderData();
+      return;
+    }
+    if (quantity !== Number(order.jumlah)) updateAdminProductOrder(orderId, { jumlah: quantity });
+  }
+
+  function onPublicOrderStatusChange(orderId, select) {
+    const order = publicOrderCache && publicOrderCache.orders.find(function (item) { return item.id_pesanan === orderId; });
+    if (!order || !isAdmin) return;
+    const nextStatus = select.value;
+    if (nextStatus === order.status_pesanan) return;
+    if (nextStatus === "SUDAH_DIAMBIL" && !order.id_transaksi) {
+      select.value = order.status_pesanan;
+      openPublicOrderPickupConfirmation(order);
+      return;
+    }
+    updateAdminProductOrder(orderId, { status_pesanan: nextStatus });
+  }
+
+  function openPublicOrderPickupConfirmation(order) {
+    if (!isAdmin || !getAdminToken()) {
+      showToast("Login admin diperlukan untuk mencatat pengambilan pesanan.", true);
+      return;
+    }
+    const product = publicOrderCache && publicOrderCache.selectedProduct;
+    if (!product) {
+      showToast("Produk pesanan tidak tersedia. Segarkan data dan coba lagi.", true);
+      return;
+    }
+    pendingPublicOrderPickup = order;
+    document.getElementById("public-order-sale-description").textContent =
+      order.nama_anggota + " mengambil " + order.jumlah + " " + order.satuan + " " + product.nama_produk + ". Konfirmasi harga dan pembayaran untuk mencatat penjualan.";
+    document.getElementById("public-order-sale-price").value = product.harga_jual || "";
+    document.getElementById("public-order-sale-payment").value = "TUNAI";
+    openModal("public-order-sale-modal");
+  }
+
+  function cancelPublicOrderPickup() {
+    pendingPublicOrderPickup = null;
+    closeModal("public-order-sale-modal");
+  }
+
+  function confirmPublicOrderPickup() {
+    if (!pendingPublicOrderPickup) {
+      closeModal("public-order-sale-modal");
+      return;
+    }
+    const price = Number(document.getElementById("public-order-sale-price").value);
+    if (!Number.isSafeInteger(price) || price <= 0) {
+      showToast("Harga jual harus bilangan bulat lebih dari nol.", true);
+      return;
+    }
+    const order = pendingPublicOrderPickup;
+    pendingPublicOrderPickup = null;
+    closeModal("public-order-sale-modal");
+    updateAdminProductOrder(order.id_pesanan, {
+      status_pesanan: "SUDAH_DIAMBIL",
+      harga_satuan: price,
+      metode_bayar: document.getElementById("public-order-sale-payment").value
+    });
+  }
+
+  async function copyPublicOrdersToWhatsApp() {
+    if (!publicOrderCache) {
+      showToast("Muat data pemesanan terlebih dahulu.", true);
+      return;
+    }
+    const orders = publicOrderCache.orders || [];
+    const sorted = orders.slice().sort(function (a, b) {
+      const left = getPublicOrderSortValue(a, publicOrderSort.key, 0);
+      const right = getPublicOrderSortValue(b, publicOrderSort.key, 0);
+      const comparison = typeof left === "number" && typeof right === "number"
+        ? left - right
+        : String(left).localeCompare(String(right), "id");
+      return comparison * publicOrderSort.direction ||
+        String(a.dibuat_pada || "").localeCompare(String(b.dibuat_pada || ""), "id");
+    });
+    const lines = ["*DAFTAR PESANAN*"];
+    sorted.forEach(function (order) {
+      const status = order.status_pesanan === "SUDAH_DIAMBIL"
+        ? "Sudah diambil"
+        : order.status_pesanan === "SELESAI" ? "Selesai" : "Pesan";
+      lines.push(
+        order.nama_anggota + " — " + (order.alamat_anggota || "—") +
+        " — " + Number(order.jumlah).toLocaleString("id-ID") + " " + order.satuan +
+        " — " + status
+      );
+    });
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(lines.join("\n"));
+      } else {
+        const area = document.createElement("textarea");
+        area.value = lines.join("\n");
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        const copied = document.execCommand("copy");
+        area.remove();
+        if (!copied) throw new Error("Browser menolak akses clipboard.");
+      }
+      showToast("Data pesanan yang tampil berhasil disalin untuk WhatsApp.");
+    } catch (error) {
+      showToast(error && error.message ? error.message : "Data gagal disalin ke clipboard.", true);
+    }
+  }
+
+  function submitPublicOrder() {
+    const productId = document.getElementById("public-order-product").value;
+    const memberId = document.getElementById("public-order-member").value;
+    const quantity = Number(document.getElementById("public-order-quantity").value);
+    const product = publicOrderCache && publicOrderCache.selectedProduct;
+    if (!productId || !memberId) {
+      showToast("Pilih produk dan anggota terlebih dahulu.", true);
+      return;
+    }
+    if (!Number.isSafeInteger(quantity) || quantity <= 0 ||
+        !product || quantity > product.maks_pesanan) {
+      showToast("Jumlah pesanan harus bilangan bulat positif dan tidak melebihi batas produk.", true);
+      return;
+    }
+    appScript.run
+      .withSuccessHandler(function (result) {
+        if (!result || !result.success) {
+          showToast(result && result.message ? result.message : "Pesanan gagal disimpan.", true);
+          return;
+        }
+        showToast(result.message || "Pesanan berhasil disimpan.");
+        loadPublicProductOrderData(productId);
+      })
+      .withFailureHandler(function (error) {
+        showToast(error && error.message ? error.message : "Pesanan gagal disimpan.", true);
+      })
+      .submitPublicProductOrder({
+        id_produk: productId,
+        id_anggota: memberId,
+        jumlah: quantity,
+        cara_pengambilan: document.getElementById("public-order-pickup").value,
+        keterangan: document.getElementById("public-order-note").value
+      });
   }
 
   function loadPublicData() {
@@ -3502,7 +4192,7 @@
     const products = productManagementCache;
     if (!body) return;
     if (!products.length) {
-      body.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:24px;color:var(--text-muted);">Belum ada produk. Tambahkan jenis produk agar dapat digunakan berulang kali.</td></tr>';
+      body.innerHTML = '<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--text-muted);">Belum ada produk. Tambahkan jenis produk agar dapat digunakan berulang kali.</td></tr>';
     } else {
       body.innerHTML = products.map(function (product, index) {
         const stock = product.tipe_produk === "BARANG" ? Number(product.stok || 0).toLocaleString("id-ID") : "—";
@@ -3514,6 +4204,8 @@
           "<td>" + formatProductCurrency(product.harga_jual) + "</td>" +
           "<td>" + stock + "</td>" +
           '<td><span class="kpi-badge ' + (product.status_aktif === "AKTIF" ? "badge-success" : "badge-warning") + '">' + escapeProductHtml(product.status_aktif) + "</span></td>" +
+          '<td><span class="kpi-badge ' + (product.bisa_dipesan ? "badge-success" : "badge-warning") + '">' + (product.bisa_dipesan ? "Ya" : "Tidak") + "</span></td>" +
+          "<td>" + Number(product.maks_pesanan || 1).toLocaleString("id-ID") + " " + escapeProductHtml(product.satuan) + "</td>" +
           '<td><div style="display:flex;gap:6px;flex-wrap:wrap;">' +
             '<button class="btn btn-outline btn-sm" type="button" onclick="editProductFormAt(' + index + ')">Edit</button>' +
               (product.tipe_produk === "BARANG" ? '<button class="btn btn-outline btn-sm" type="button" onclick="openManualProductStockAt(' + index + ')">Atur Stok</button>' : '') +
@@ -3595,6 +4287,8 @@
     document.getElementById("product-form-type").value = "BARANG";
     document.getElementById("product-form-unit").value = "pcs";
     document.getElementById("product-form-price").value = "";
+    document.getElementById("product-form-orderable").checked = false;
+    document.getElementById("product-form-max-order").value = "1";
     document.getElementById("product-form-status").value = "AKTIF";
     document.getElementById("product-form-status-wrap").style.display = "none";
     document.getElementById("product-form-card").style.display = "block";
@@ -3615,6 +4309,8 @@
     document.getElementById("product-form-type").value = product.tipe_produk;
     document.getElementById("product-form-unit").value = product.satuan;
     document.getElementById("product-form-price").value = product.harga_jual;
+    document.getElementById("product-form-orderable").checked = Boolean(product.bisa_dipesan);
+    document.getElementById("product-form-max-order").value = Number(product.maks_pesanan || 1);
     document.getElementById("product-form-status").value = product.status_aktif;
     document.getElementById("product-form-status-wrap").style.display = "block";
     document.getElementById("product-form-card").style.display = "block";
@@ -3642,6 +4338,8 @@
       tipe_produk: document.getElementById("product-form-type").value,
       satuan: document.getElementById("product-form-unit").value,
       harga_jual: document.getElementById("product-form-price").value,
+      bisa_dipesan: document.getElementById("product-form-orderable").checked,
+      maks_pesanan: document.getElementById("product-form-max-order").value,
       status_aktif: document.getElementById("product-form-status").value,
       sessionToken: getAdminToken()
     };

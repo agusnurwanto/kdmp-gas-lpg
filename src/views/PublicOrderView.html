@@ -1,0 +1,126 @@
+<div id="tab-public-orders" class="tab-pane">
+  <div class="toolbar">
+    <div>
+      <h2 style="color: var(--secondary);">Pemesanan Produk</h2>
+      <p style="font-size: 13px; color: var(--text-muted);">Pilih produk yang tersedia, nama anggota, dan jumlah pesanan.</p>
+    </div>
+    <div class="toolbar-right">
+      <button class="btn btn-outline" type="button" onclick="loadPublicProductOrderData()">🔄 Segarkan</button>
+    </div>
+  </div>
+
+  <section class="kpi-card" style="margin-bottom: 16px;">
+    <div class="kpi-grid" style="margin-bottom: 0;">
+      <div class="form-group">
+        <label class="form-label" for="public-order-product">Nama produk *</label>
+        <select id="public-order-product" class="select-control" style="width: 100%;" onchange="onPublicOrderProductChange()">
+          <option value="">Memuat produk...</option>
+        </select>
+      </div>
+      <div class="form-group" style="position: relative;">
+        <label class="form-label" for="public-order-member">Pilih anggota *</label>
+        <input id="public-order-member-search" class="input-text" type="text" autocomplete="off" placeholder="Cari nama atau alamat anggota..." style="width: 100%;" oninput="searchPublicOrderMembers()" onfocus="searchPublicOrderMembers()" onblur="hidePublicOrderMemberSuggestions()">
+        <input id="public-order-member" type="hidden">
+        <div id="public-order-member-selected" style="font-size: 12px; color: var(--text-muted); margin-top: 5px;"></div>
+        <div id="public-order-member-suggestions" role="listbox" aria-label="Hasil pencarian anggota" style="display: none; position: absolute; z-index: 20; background: white; border: 1px solid var(--border-color); border-radius: var(--radius-md); box-shadow: var(--shadow-md); max-height: 240px; overflow-y: auto; min-width: 260px;"></div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="public-order-pickup">Cara pengambilan *</label>
+        <select id="public-order-pickup" class="select-control" style="width: 100%;">
+          <option value="AMBIL_SENDIRI">Ambil sendiri</option>
+          <option value="DIKIRIM">Dikirim</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="public-order-note">Keterangan tambahan</label>
+        <input id="public-order-note" class="input-text" type="text" maxlength="300" placeholder="Contoh: titip kepada..., diambil jam..., tambah pesan barang lain..." style="width: 100%;">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="public-order-quantity">Jumlah pesanan *</label>
+        <input id="public-order-quantity" class="input-text" type="number" min="1" step="1" value="1" style="width: 100%;">
+        <div id="public-order-limit" style="font-size: 12px; color: var(--text-muted); margin-top: 6px;">Pilih produk untuk melihat batas pesanan.</div>
+      </div>
+    </div>
+    <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px;">
+      <button id="public-order-submit" class="btn btn-primary" type="button" onclick="submitPublicOrder()">Simpan Pesanan</button>
+      <span style="font-size: 12px; color: var(--text-muted);">Pesanan yang masih berstatus Pesan akan diperbarui jika anggota mengirim ulang.</span>
+    </div>
+  </section>
+
+  <div class="kpi-grid">
+    <div class="kpi-card">
+      <span class="kpi-label">TOTAL PESANAN</span>
+      <div id="public-order-total" class="kpi-value" style="color: var(--primary);">-</div>
+      <div id="public-order-total-unit" class="kpi-desc">Jumlah untuk produk terpilih</div>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">STOK TERSEDIA</span>
+      <div id="public-order-stock" class="kpi-value" style="color: var(--success);">-</div>
+      <div id="public-order-stock-unit" class="kpi-desc">Stok produk terpilih</div>
+    </div>
+  </div>
+
+  <section class="kpi-card" style="margin-top: 16px;">
+    <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px;">
+      <div>
+        <h3 style="color: var(--secondary);">Daftar Pemesan</h3>
+        <p id="public-order-caption" style="font-size: 12px; color: var(--text-muted); margin-top: 3px;">Pilih produk untuk melihat pesanan.</p>
+      </div>
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <label id="public-order-completed-filter-wrap" style="display: none; align-items: center; gap: 6px; font-size: 12px;">
+          <input id="public-order-include-completed" type="checkbox" onchange="onPublicOrderCompletedFilterChange()">
+          Tampilkan pesanan selesai
+        </label>
+        <button class="btn btn-success btn-sm" type="button" onclick="copyPublicOrdersToWhatsApp()">Copy Data WA</button>
+      </div>
+    </div>
+    <div class="table-container">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th><button class="btn btn-outline btn-sm" type="button" onclick="sortPublicOrders('number')">No. <span data-public-order-sort="number"></span></button></th>
+            <th><button class="btn btn-outline btn-sm" type="button" onclick="sortPublicOrders('dibuat_pada')">Waktu pesan <span data-public-order-sort="dibuat_pada"></span></button></th>
+            <th><button class="btn btn-outline btn-sm" type="button" onclick="sortPublicOrders('nama_anggota')">Nama <span data-public-order-sort="nama_anggota"></span></button></th>
+            <th><button class="btn btn-outline btn-sm" type="button" onclick="sortPublicOrders('alamat_anggota')">Alamat <span data-public-order-sort="alamat_anggota"></span></button></th>
+            <th><button class="btn btn-outline btn-sm" type="button" onclick="sortPublicOrders('jumlah')">Jumlah <span data-public-order-sort="jumlah"></span></button></th>
+            <th><button class="btn btn-outline btn-sm" type="button" onclick="sortPublicOrders('status_pesanan')">Status <span data-public-order-sort="status_pesanan"></span></button></th>
+            <th><button class="btn btn-outline btn-sm" type="button" onclick="sortPublicOrders('cara_pengambilan')">Cara pengambilan <span data-public-order-sort="cara_pengambilan"></span></button></th>
+            <th><button class="btn btn-outline btn-sm" type="button" onclick="sortPublicOrders('keterangan')">Keterangan <span data-public-order-sort="keterangan"></span></button></th>
+          </tr>
+        </thead>
+        <tbody id="public-order-list">
+          <tr><td colspan="8" style="text-align: center; padding: 24px; color: var(--text-muted);">Memuat daftar pesanan...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <div id="public-order-sale-modal" class="modal-backdrop">
+    <div class="modal-dialog" style="max-width: 480px;">
+      <div class="modal-header">
+        <h3 class="modal-title">Konfirmasi Pengambilan &amp; Penjualan</h3>
+        <button class="modal-close" type="button" onclick="cancelPublicOrderPickup()">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p id="public-order-sale-description" style="font-size: 13px; color: var(--text-muted); margin-bottom: 14px;"></p>
+        <div class="form-group">
+          <label class="form-label" for="public-order-sale-price">Harga jual per satuan (Rp) *</label>
+          <input id="public-order-sale-price" class="input-text" type="number" min="1" step="1" style="width: 100%;">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="public-order-sale-payment">Metode pembayaran *</label>
+          <select id="public-order-sale-payment" class="select-control" style="width: 100%;">
+            <option value="TUNAI">Tunai</option>
+            <option value="QRIS">QRIS</option>
+            <option value="TRANSFER">Transfer</option>
+          </select>
+        </div>
+        <p style="font-size: 12px; color: var(--text-muted);">Konfirmasi akan mencatat penjualan pada riwayat produk dan mengurangi stok barang secara otomatis.</p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" type="button" onclick="cancelPublicOrderPickup()">Batal</button>
+        <button class="btn btn-primary" type="button" onclick="confirmPublicOrderPickup()">Konfirmasi Diambil</button>
+      </div>
+    </div>
+  </div>
+</div>

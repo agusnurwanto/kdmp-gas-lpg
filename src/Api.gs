@@ -26,6 +26,16 @@ function handleApiGet(params) {
       return ContentService.createTextOutput(JSON.stringify(result))
         .setMimeType(ContentService.MimeType.JSON);
 
+    case "getPublicProductOrderData":
+      result = getPublicProductOrderData(params.id_produk || params.productId, {});
+      return ContentService.createTextOutput(JSON.stringify(result))
+        .setMimeType(ContentService.MimeType.JSON);
+
+    case "getPublicProductPurchaseReport":
+      result = getPublicProductPurchaseReport(params.id_produk || params.productId);
+      return ContentService.createTextOutput(JSON.stringify(result))
+        .setMimeType(ContentService.MimeType.JSON);
+
     case "getBatches":
       result = { success: true, data: getAllBatches() };
       return ContentService.createTextOutput(JSON.stringify(result))
@@ -37,7 +47,7 @@ function handleApiGet(params) {
         result = { success: false, message: "Parameter 'batchId' diperlukan." };
       } else {
         // Data antrian publik: tampilkan nama & no urut, TANPA no WA & NIK
-        const rawQueue = getQueueByBatch(params.batchId);
+        const rawQueue = getQueueByBatch(params.batchId, params.sessionToken);
         result = {
           success: true,
           batchId: params.batchId,
@@ -95,7 +105,7 @@ function handleApiGet(params) {
         return ContentService.createTextOutput(JSON.stringify(unauthorizedResponse()))
           .setMimeType(ContentService.MimeType.JSON);
       }
-      result = { success: true, data: getAllTransactions(Number(params.limit) || 50) };
+      result = { success: true, data: getAllTransactions(Number(params.limit) || 50, params) };
       return ContentService.createTextOutput(JSON.stringify(result))
         .setMimeType(ContentService.MimeType.JSON);
 
@@ -112,7 +122,7 @@ function handleApiGet(params) {
 /**
  * Memproses permintaan API POST dari MCP Server atau Webhook.
  * Semua action write wajib menyertakan apiKey (MCP/REST) atau sessionToken (frontend).
- * Action publik yang diizinkan tanpa auth: loginAdmin.
+ * Action publik tanpa auth: loginAdmin dan pemesanan produk publik.
  */
 function handleApiPost(data) {
   const action = data.action;
@@ -129,7 +139,7 @@ function handleApiPost(data) {
       return getAppSettings();
 
     case "getQueueByBatch":
-      return { success: true, data: getQueueByBatch(data.batchId) };
+      return { success: true, data: getQueueByBatch(data.batchId, data.sessionToken) };
 
     case "getAllMembers":
       // Tanpa auth: kembalikan data tanpa info sensitif (no WA, NIK disembunyikan)
@@ -138,6 +148,18 @@ function handleApiPost(data) {
       }
       // Dengan auth: kembalikan data lengkap
       return { success: true, data: getAllMembers_(data.options) };
+
+    case "getPublicProductOrderData":
+      return getPublicProductOrderData(data.id_produk, {
+        sessionToken: data.sessionToken,
+        includeCompleted: data.includeCompleted === true || String(data.includeCompleted || "").toLowerCase() === "true"
+      });
+
+    case "getPublicProductPurchaseReport":
+      return getPublicProductPurchaseReport(data.id_produk || data.productId);
+
+    case "submitPublicProductOrder":
+      return submitPublicProductOrder(data);
   }
 
   // ── Semua action berikut WAJIB autentikasi ────────────────────────────────
@@ -147,37 +169,37 @@ function handleApiPost(data) {
 
   switch (action) {
     case "setupDatabase":
-      return setupDatabase(data.spreadsheetId);
+      return setupDatabase(data.spreadsheetId, data);
 
     case "importReferenceMembers":
-      return importMembersFromReference(data.sheetName || "template_simkopdes", data.sessionToken);
+      return importMembersFromReference(data.sheetName || "template_simkopdes", data);
 
     case "createBatch":
-      return createBatch(data.tglJadwal, data.waktuKirim, data.jumlahStok);
+      return createBatch(data.tglJadwal, data.waktuKirim, data.jumlahStok, data);
 
     case "generateBatchQueue":
-      return generateBatchQueue(data.batchId, data.quotaLimit);
+      return generateBatchQueue(data.batchId, data.quotaLimit, data);
 
     case "swapQueuePosition":
-      return swapQueuePosition(data.queueId1, data.queueId2);
+      return swapQueuePosition(data.queueId1, data.queueId2, data);
 
     case "replaceQueueMember":
-      return replaceQueueMember(data.queueId, data.newMemberId, data.reason, data.sessionToken);
+      return replaceQueueMember(data.queueId, data.newMemberId, data.reason, data);
 
     case "replaceQueueMembersBulk":
-      return replaceQueueMembersBulk(data.batchId, data.mappings, data.reason, data.sessionToken);
+      return replaceQueueMembersBulk(data.batchId, data.mappings, data.reason, data);
 
     case "updateQueueItemsBulk":
-      return updateQueueItemsBulk_(data.batchId, data.mappings, data.sessionToken);
+      return updateQueueItemsBulk(data.batchId, data.mappings, data);
 
     case "createDatabaseBackup":
-      return createDatabaseBackupPayload_();
+      return createDatabaseBackup(data);
 
     case "restoreDatabaseBackup":
-      return restoreDatabaseBackupPayload_(data.backup);
+      return restoreDatabaseBackup(data.backup, data);
 
     case "cancelOrSkipQueue":
-      return cancelOrSkipQueue(data.queueId, data.reason);
+      return cancelOrSkipQueue(data.queueId, data.reason, data);
 
     case "confirmPickupAndPayment":
       return confirmPickupAndPayment(data);
@@ -201,16 +223,19 @@ function handleApiPost(data) {
       return deleteQueueExemption(data);
 
     case "resetMonthlyQuota":
-      return resetMonthlyQuota();
+      return resetMonthlyQuota(data);
 
     case "changeAdminPin":
-      return changeAdminPin(data.oldPin, data.newPin);
+      return changeAdminPin(data.oldPin, data.newPin, data);
 
     case "recordWaSent":
-      return recordWaSent(data.queueId);
+      return recordWaSent(data.queueId, data);
 
     case "getProductManagementData":
       return getProductManagementData(data);
+
+    case "updatePublicProductOrder":
+      return updatePublicProductOrder(data);
 
     case "saveProduct":
       return saveProduct(data);
@@ -225,7 +250,7 @@ function handleApiPost(data) {
       return recordProductSale(data);
 
     case "logoutAdmin":
-      return logoutAdmin(data.sessionToken);
+      return logoutAdmin(data);
 
     default:
       return {
