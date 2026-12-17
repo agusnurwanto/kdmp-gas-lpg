@@ -14,6 +14,7 @@
   let replaceCurrentMemberId = "";
   let bulkReplaceState = null;
   let bulkPickupContext = null;
+  let bulkPickupBatch = null;
   let memberSort = { key: "nama_lengkap", direction: 1 };
   let reportSort = { key: "priority", direction: 1 };
   let selectedBatchId = "";
@@ -329,6 +330,8 @@
     // Update harga default di input modal pickup
     var pickupPrice = document.getElementById("pickup-price");
     if (pickupPrice) pickupPrice.value = appSettings.HARGA_PER_TABUNG || "20000";
+    var bulkPickupPrice = document.getElementById("bulk-pickup-price");
+    if (bulkPickupPrice) bulkPickupPrice.value = appSettings.HARGA_PER_TABUNG || "20000";
 
     const cooperativeName = appSettings.NAMA_KOPERASI || "Koperasi Desa Merah Putih (KDMP) Desa Gulun";
     const publicCumulativeVisibility = String(appSettings.TAMPILKAN_TOTAL_KUMULATIF).toLowerCase() === "true";
@@ -2515,20 +2518,38 @@
           currentStatus: item.status_antrian || "MENUNGGU",
           pending: false,
           changed: false,
+          selectedForBulkPickup: false,
           message: "Belum diubah."
         };
         state.entries.set(item.id_antrian, entry);
       }
+      if (entry.currentStatus === "SUDAH_DIAMBIL") entry.selectedForBulkPickup = false;
       const row = document.createElement("div");
       row.className = "bulk-replace-row";
       const slot = document.createElement("div");
       const slotTitle = document.createElement("div");
       slotTitle.className = "bulk-replace-slot";
-      slotTitle.textContent = "Antrian #" + item.no_urut;
+      const pickupSelection = document.createElement("label");
+      pickupSelection.className = "bulk-replace-row-select";
+      const pickupCheckbox = document.createElement("input");
+      pickupCheckbox.type = "checkbox";
+      pickupCheckbox.checked = entry.selectedForBulkPickup;
+      pickupCheckbox.disabled = entry.currentStatus === "SUDAH_DIAMBIL" || entry.pending;
+      pickupCheckbox.setAttribute("aria-label", "Pilih antrian #" + item.no_urut + " untuk konfirmasi pengambilan massal");
+      pickupCheckbox.addEventListener("change", function () {
+        entry.selectedForBulkPickup = pickupCheckbox.checked;
+        updateBulkPickupSelectionUI();
+      });
+      pickupSelection.appendChild(pickupCheckbox);
+      const slotLabel = document.createElement("span");
+      slotLabel.textContent = "Antrian #" + item.no_urut;
+      pickupSelection.appendChild(slotLabel);
+      slotTitle.appendChild(pickupSelection);
       const current = document.createElement("div");
       current.className = "bulk-replace-current";
       current.textContent = item.nama_anggota_penerima + " • NIK: " + (item.no_ktp_penerima || "-");
       entry.currentDisplay = current;
+      entry.pickupCheckbox = pickupCheckbox;
       slot.append(slotTitle, current);
 
       function createMemberControl(labelText, suffix, initialMemberId, fieldName, includeInactive) {
@@ -2654,6 +2675,7 @@
       });
       updateBulkQueueEntryControls(entry);
     });
+    updateBulkPickupSelectionUI();
     updateBulkReplaceSummary();
   }
 
@@ -2670,15 +2692,262 @@
     openPickupModal(item.id_antrian, item.no_urut, item.nama_anggota_penerima, item.rt_rw_penerima, true);
   }
 
+  function toggleAllBulkPickupSelection(checked) {
+    if (!bulkReplaceState || bulkReplaceState.bulkPickupProcessing) return;
+    bulkReplaceState.entries.forEach(function (entry) {
+      if (entry.currentStatus !== "SUDAH_DIAMBIL" && !entry.pending) {
+        entry.selectedForBulkPickup = checked;
+        if (entry.pickupCheckbox) entry.pickupCheckbox.checked = checked;
+      }
+    });
+    updateBulkPickupSelectionUI();
+  }
+
+  function updateBulkPickupSelectionUI() {
+    const state = bulkReplaceState;
+    const selectAll = document.getElementById("bulk-pickup-select-all");
+    const count = document.getElementById("bulk-pickup-selection-count");
+    const submit = document.getElementById("bulk-pickup-open-button");
+    if (!state || !selectAll || !count || !submit) return;
+
+    const eligible = Array.from(state.entries.values()).filter(function (entry) {
+      return entry.currentStatus !== "SUDAH_DIAMBIL" && !entry.pending;
+    });
+    state.entries.forEach(function (entry) {
+      if (!entry.pickupCheckbox) return;
+      entry.pickupCheckbox.checked = entry.selectedForBulkPickup;
+      entry.pickupCheckbox.disabled = state.bulkPickupProcessing ||
+        entry.pending ||
+        entry.currentStatus === "SUDAH_DIAMBIL";
+    });
+    const selectedCount = eligible.filter(function (entry) {
+      return entry.selectedForBulkPickup;
+    }).length;
+    selectAll.disabled = state.bulkPickupProcessing || eligible.length === 0;
+    selectAll.checked = eligible.length > 0 && selectedCount === eligible.length;
+    selectAll.indeterminate = selectedCount > 0 && selectedCount < eligible.length;
+    count.textContent = selectedCount + " anggota dipilih";
+    submit.disabled = state.bulkPickupProcessing || selectedCount === 0;
+  }
+
+  function openBulkPickupConfirmation() {
+    const state = bulkReplaceState;
+    if (!state || state.bulkPickupProcessing) return;
+    if (state.pending > 0) {
+      showToast("Tunggu penyimpanan perubahan antrian selesai sebelum memproses pengambilan massal.", true);
+      return;
+    }
+    const selectedEntries = Array.from(state.entries.values()).filter(function (entry) {
+      return entry.selectedForBulkPickup &&
+        entry.currentStatus !== "SUDAH_DIAMBIL" &&
+        !entry.pending;
+    });
+    if (!selectedEntries.length) {
+      showToast("Pilih minimal satu anggota yang belum diambil.", true);
+      return;
+    }
+
+    document.getElementById("bulk-pickup-confirm-summary").textContent =
+      selectedEntries.length + " anggota akan dicatat sebagai sudah diambil. Setiap anggota tetap dibuatkan transaksi dan mengurangi stok batch.";
+    document.getElementById("bulk-pickup-progress").textContent = "";
+    document.getElementById("bulk-pickup-payment-method").value = "TUNAI";
+    document.getElementById("bulk-pickup-price").value = appSettings.HARGA_PER_TABUNG || "20000";
+    openModal("modal-bulk-pickup-confirm");
+  }
+
+  function cancelBulkPickupConfirmation() {
+    if (bulkPickupBatch) return;
+    closeModal("modal-bulk-pickup-confirm");
+  }
+
+  function setBulkPickupConfirmationProcessing(loading, progress) {
+    const modal = document.getElementById("modal-bulk-pickup-confirm");
+    const closeButton = document.getElementById("bulk-pickup-confirm-close");
+    const cancelButton = document.getElementById("bulk-pickup-cancel-button");
+    const submitButton = document.getElementById("bulk-pickup-submit-button");
+    const method = document.getElementById("bulk-pickup-payment-method");
+    const price = document.getElementById("bulk-pickup-price");
+    if (modal) modal.style.zIndex = loading ? "1101" : "";
+    if (closeButton) closeButton.disabled = loading;
+    if (cancelButton) cancelButton.disabled = loading;
+    if (submitButton) {
+      submitButton.disabled = loading;
+      submitButton.textContent = loading ? "Memproses..." : "Konfirmasi Pengambilan";
+    }
+    if (method) method.disabled = loading;
+    if (price) price.disabled = loading;
+    document.getElementById("bulk-pickup-progress").textContent = progress || "";
+    if (bulkReplaceState) {
+      bulkReplaceState.bulkPickupProcessing = loading;
+      updateBulkPickupSelectionUI();
+    }
+  }
+
+  function confirmBulkPickup() {
+    const state = bulkReplaceState;
+    if (!state || state.bulkPickupProcessing || bulkPickupBatch) return;
+
+    const selectedEntries = Array.from(state.entries.values()).filter(function (entry) {
+      return entry.selectedForBulkPickup &&
+        entry.currentStatus !== "SUDAH_DIAMBIL" &&
+        !entry.pending;
+    });
+    const price = Number(document.getElementById("bulk-pickup-price").value);
+    if (!selectedEntries.length) {
+      showToast("Pilih minimal satu anggota yang belum diambil.", true);
+      closeModal("modal-bulk-pickup-confirm");
+      return;
+    }
+    if (!Number.isFinite(price) || price <= 0) {
+      showToast("Masukkan harga gas yang valid.", true);
+      return;
+    }
+
+    bulkPickupBatch = {
+      requestState: state,
+      entries: selectedEntries,
+      index: 0,
+      succeeded: 0,
+      failed: 0,
+      paymentMethod: document.getElementById("bulk-pickup-payment-method").value,
+      price: price,
+      authorizationExpired: false
+    };
+    setBulkPickupConfirmationProcessing(true, "Menyiapkan transaksi...");
+    processNextBulkPickup();
+  }
+
+  function processNextBulkPickup() {
+    const batch = bulkPickupBatch;
+    if (!batch) return;
+
+    if (batch.authorizationExpired || batch.index >= batch.entries.length) {
+      if (batch.authorizationExpired) {
+        batch.entries.slice(batch.index).forEach(function (entry) {
+          entry.selectedForBulkPickup = false;
+          entry.isError = true;
+          entry.message = "Tidak diproses karena sesi admin berakhir.";
+          updateBulkQueueEntryControls(entry);
+          if (entry.rowStatus) {
+            entry.rowStatus.textContent = entry.message;
+            entry.rowStatus.classList.add("is-error");
+          }
+          batch.failed++;
+          batch.index++;
+        });
+      }
+      finishBulkPickupBatch(batch);
+      return;
+    }
+
+    const entry = batch.entries[batch.index];
+    const queueItem = currentQueue.find(function (item) { return item.id_antrian === entry.queueId; });
+    if (!queueItem || entry.currentStatus === "SUDAH_DIAMBIL" || queueItem.status_antrian === "SUDAH_DIAMBIL") {
+      entry.selectedForBulkPickup = false;
+      entry.isError = true;
+      entry.message = queueItem ? "Sudah diambil; transaksi dilewati." : "Data antrian tidak ditemukan.";
+      updateBulkQueueEntryControls(entry);
+      if (entry.rowStatus) {
+        entry.rowStatus.textContent = entry.message;
+        entry.rowStatus.classList.add("is-error");
+      }
+      batch.failed++;
+      batch.index++;
+      processNextBulkPickup();
+      return;
+    }
+
+    entry.pending = true;
+    entry.isError = false;
+    entry.message = "Mencatat transaksi pengambilan...";
+    batch.requestState.pending++;
+    updateBulkQueueEntryControls(entry);
+    if (entry.rowStatus) {
+      entry.rowStatus.textContent = entry.message;
+      entry.rowStatus.classList.remove("is-error");
+    }
+    updateBulkReplaceSummary();
+    setBulkPickupConfirmationProcessing(
+      true,
+      "Memproses anggota " + (batch.index + 1) + " dari " + batch.entries.length + "..."
+    );
+
+    appScript.run
+      .withSuccessHandler(function (response) {
+        const result = response || { success: false, message: "Server tidak mengembalikan hasil transaksi." };
+        completeBulkQueueChange(
+          batch.requestState,
+          entry,
+          "newStatus",
+          "SUDAH_DIAMBIL",
+          null,
+          entry.statusSelect,
+          result
+        );
+        if (result.success) {
+          batch.succeeded++;
+          entry.selectedForBulkPickup = false;
+        } else {
+          batch.failed++;
+        }
+        batch.index++;
+        processNextBulkPickup();
+      })
+      .withFailureHandler(function (error) {
+        batch.authorizationExpired = handleAdminRequestError(error);
+        completeBulkQueueChange(batch.requestState, entry, "newStatus", "SUDAH_DIAMBIL", null, entry.statusSelect, {
+          success: false,
+          message: batch.authorizationExpired
+            ? "Transaksi gagal; sesi admin berakhir."
+            : error && error.message ? error.message : "Transaksi pengambilan gagal."
+        });
+        batch.failed++;
+        batch.index++;
+        processNextBulkPickup();
+      })
+      .confirmPickupAndPayment({
+        queueId: entry.queueId,
+        paymentMethod: batch.paymentMethod,
+        collectorName: queueItem.nama_anggota_penerima,
+        price: batch.price,
+        sessionToken: getAdminToken()
+      });
+  }
+
+  function finishBulkPickupBatch(batch) {
+    if (bulkPickupBatch !== batch) return;
+    bulkPickupBatch = null;
+    setBulkPickupConfirmationProcessing(false, "");
+    closeModal("modal-bulk-pickup-confirm");
+    updateBulkPickupSelectionUI();
+
+    const resultMessage = batch.succeeded + " transaksi berhasil dicatat";
+    showToast(batch.failed
+      ? resultMessage + "; " + batch.failed + " gagal atau dilewati. Periksa status tiap anggota."
+      : resultMessage + ".");
+    if (batch.succeeded > 0) {
+      loadBatches(true);
+      loadDashboardData();
+      loadMembersData();
+      loadPublicData();
+    }
+  }
+
   function updateBulkQueueEntryControls(entry) {
     const taken = entry.currentStatus === "SUDAH_DIAMBIL";
     (entry.controls || []).forEach(function (control) {
       control.disabled = entry.pending || (taken && control !== entry.mapInput);
     });
+    if (entry.pickupCheckbox) {
+      if (taken) entry.selectedForBulkPickup = false;
+      entry.pickupCheckbox.checked = entry.selectedForBulkPickup;
+      entry.pickupCheckbox.disabled = entry.pending || taken || Boolean(bulkReplaceState && bulkReplaceState.bulkPickupProcessing);
+    }
     if (entry.cancelPickupButton) {
       entry.cancelPickupButton.hidden = !taken;
       entry.cancelPickupButton.disabled = entry.pending || !taken;
     }
+    updateBulkPickupSelectionUI();
   }
 
   function cancelBulkPickup(entry) {
@@ -2848,6 +3117,10 @@
     const state = bulkReplaceState;
     if (!state) {
       closeModal("modal-bulk-replace");
+      return;
+    }
+    if (state.bulkPickupProcessing) {
+      showToast("Pengambilan massal sedang diproses. Tunggu sampai seluruh transaksi selesai.", true);
       return;
     }
     if (state.pending > 0) {

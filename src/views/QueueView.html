@@ -219,11 +219,50 @@
     </div>
     <div class="modal-body">
       <p id="bulk-replace-description" style="margin-bottom: 12px; color: var(--text-muted); font-size: 13px;">Ubah penerima, orang MAP, atau status pengambilan pada setiap slot. Setiap perubahan langsung disimpan ke database.</p>
+      <div class="bulk-replace-toolbar">
+        <label class="bulk-replace-select-all">
+          <input id="bulk-pickup-select-all" type="checkbox" onchange="toggleAllBulkPickupSelection(this.checked)">
+          <span>Pilih semua yang belum diambil</span>
+        </label>
+        <span id="bulk-pickup-selection-count" class="bulk-replace-selection-count" aria-live="polite">0 anggota dipilih</span>
+        <button id="bulk-pickup-open-button" class="btn btn-success" type="button" onclick="openBulkPickupConfirmation()">✓ Update Status Pengambilan</button>
+      </div>
       <div id="bulk-replace-list" class="bulk-replace-list"></div>
     </div>
     <div class="modal-footer">
       <span id="bulk-replace-summary" class="bulk-replace-summary" aria-live="polite"></span>
       <button class="btn btn-primary" type="button" onclick="requestCloseBulkReplaceModal()">Selesai</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: Konfirmasi Pengambilan Massal -->
+<div id="modal-bulk-pickup-confirm" class="modal-backdrop bulk-pickup-confirm-modal" role="presentation">
+  <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="bulk-pickup-confirm-title">
+    <div class="modal-header">
+      <h3 id="bulk-pickup-confirm-title" class="modal-title">Konfirmasi Pengambilan Massal</h3>
+      <button id="bulk-pickup-confirm-close" class="modal-close" type="button" aria-label="Tutup" onclick="cancelBulkPickupConfirmation()">&times;</button>
+    </div>
+    <div class="modal-body">
+      <p id="bulk-pickup-confirm-summary" style="margin-bottom: 14px; color: var(--text-muted); font-size: 13px;"></p>
+      <p style="margin-bottom: 14px; color: var(--text-muted); font-size: 12px;">Metode dan harga berlaku untuk semua anggota terpilih. Nama pengambil dicatat sesuai nama anggota masing-masing.</p>
+      <div class="form-group">
+        <label class="form-label" for="bulk-pickup-payment-method">Metode Pembayaran:</label>
+        <select id="bulk-pickup-payment-method" class="select-control" style="width: 100%;">
+          <option value="TUNAI">TUNAI / CASH</option>
+          <option value="QRIS">QRIS / NON-TUNAI</option>
+          <option value="TRANSFER">TRANSFER BANK</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="bulk-pickup-price">Harga Gas per Tabung:</label>
+        <input id="bulk-pickup-price" class="input-text" type="number" min="1" step="1" style="width: 100%;" value="20000">
+      </div>
+      <p id="bulk-pickup-progress" aria-live="polite" style="font-size: 13px;"></p>
+    </div>
+    <div class="modal-footer">
+      <button id="bulk-pickup-cancel-button" class="btn btn-outline" type="button" onclick="cancelBulkPickupConfirmation()">Batal</button>
+      <button id="bulk-pickup-submit-button" class="btn btn-success" type="button" onclick="confirmBulkPickup()">Konfirmasi Pengambilan</button>
     </div>
   </div>
 </div>
