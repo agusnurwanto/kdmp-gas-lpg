@@ -974,6 +974,18 @@
     flex-direction: column;
   }
 
+  .queue-generation-dialog {
+    width: min(1100px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .queue-generation-dialog .modal-body {
+    min-height: 0;
+    overflow-y: auto;
+  }
+
   .queue-exemptions-body {
     min-height: 0;
     overflow-y: auto;
@@ -1240,6 +1252,11 @@
       max-height: calc(100vh - 20px);
       overflow-y: auto;
       margin: auto;
+    }
+
+    .queue-generation-dialog {
+      max-height: calc(100vh - 20px);
+      overflow: hidden;
     }
 
     .modal-header, .modal-body, .modal-footer {

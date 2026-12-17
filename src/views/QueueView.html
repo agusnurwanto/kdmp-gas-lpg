@@ -67,6 +67,24 @@
   </div>
 </div>
 
+<!-- MODAL: Konfirmasi Generate Antrian -->
+<div id="modal-generate-queue-confirm" class="modal-backdrop" role="presentation">
+  <div class="modal-dialog queue-generation-dialog" role="dialog" aria-modal="true" aria-labelledby="generate-queue-confirm-title">
+    <div class="modal-header">
+      <h3 id="generate-queue-confirm-title" class="modal-title">Konfirmasi Generate Antrian</h3>
+      <button class="modal-close" type="button" aria-label="Tutup" onclick="closeModal('modal-generate-queue-confirm')">&times;</button>
+    </div>
+    <div class="modal-body">
+      <p id="generate-queue-confirm-summary" style="white-space: pre-line; font-size: 13px; line-height: 1.6;"></p>
+      <div id="generate-queue-confirm-fallbacks" style="margin-top: 12px;"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" type="button" onclick="closeModal('modal-generate-queue-confirm')">Batal</button>
+      <button id="confirm-generate-queue-button" class="btn btn-primary" type="button" onclick="confirmAutoGenerateQueue()">Generate Antrian</button>
+    </div>
+  </div>
+</div>
+
 <!-- MODAL: Buat Batch Baru -->
 <div id="modal-new-batch" class="modal-backdrop">
   <div class="modal-dialog">

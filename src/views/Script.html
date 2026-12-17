@@ -18,6 +18,8 @@
   let memberSort = { key: "nama_lengkap", direction: 1 };
   let reportSort = { key: "priority", direction: 1 };
   let selectedBatchId = "";
+  let pendingQueueGenerationBatchId = "";
+  let pendingQueueGenerationPreview = null;
   let publicQueueCache = [];
   let publicQueueCacheBatchId = "";
   let publicQueueRequestId = 0;
@@ -2096,22 +2098,142 @@
       showToast("Pilih atau buat batch terlebih dahulu.", true);
       return;
     }
-    const quantity = Number(batch.jumlah_stok) || 25;
+    pendingQueueGenerationBatchId = selectedBatchId;
+    pendingQueueGenerationPreview = null;
+    showToast("Sedang memeriksa kandidat dan prioritas antrian...");
+    appScript.run
+      .withSuccessHandler(function (preview) {
+        if (preview.alreadyGenerated) {
+          pendingQueueGenerationBatchId = "";
+          pendingQueueGenerationPreview = null;
+          showToast(`Antrian batch ${preview.batchId} sudah tersedia (${preview.existingQueueCount} anggota).`, true);
+          loadQueueData();
+          return;
+        }
+        const summary = document.getElementById("generate-queue-confirm-summary");
+        const fallbackList = document.getElementById("generate-queue-confirm-fallbacks");
+        const generateButton = document.getElementById("confirm-generate-queue-button");
+        const lines = [
+          `Batch: ${preview.batchId}`,
+          `Kuota batch: ${preview.quota} tabung`,
+          `Filter: anggota aktif dan tidak termasuk pengecualian manual.`,
+          `Kandidat baru (belum menjadi penerima pada batch lain berstatus Menunggu/Sudah Diambil): ${preview.newCandidateCount}`,
+          `Penerima batch sebelumnya yang masih Menunggu (tidak dipilih kembali): ${preview.waitingCandidateCount}`,
+          `Penerima batch sebelumnya yang sudah mengambil gas dan tersedia sebagai cadangan: ${preview.fallbackCandidateCount}`,
+          `Akan digenerate: ${preview.plannedCount} antrian.`
+        ];
+        if (preview.fallbackCount > 0) {
+          lines.push(`Cadangan yang akan dipakai untuk mengisi kuota: ${preview.fallbackCount} anggota sesuai urutan prioritas fairness.`);
+        }
+        if (preview.shortageCount > 0) {
+          lines.push(`Info: semua ${preview.plannedCount} anggota aktif yang tersedia akan dipakai sesuai prioritas; kuota stok batch tetap ${preview.quota} tabung.`);
+        }
+        if (preview.plannedCount === 0) {
+          lines.push("Generate tidak dapat dilanjutkan karena semua kandidat masih menunggu di batch sebelumnya atau terkena pengecualian manual.");
+        }
 
-    if (confirm(`Generate ${quantity} antrian otomatis untuk ${selectedBatchId} berdasarkan urutan prioritas adil?`)) {
-      showToast("Sedang menghitung prioritas & meng-generate antrian...");
-      appScript.run
-        .withSuccessHandler(function (res) {
-          showToast(res.message);
-          loadBatches();
-          loadDashboardData();
-          loadPublicData();
-        })
-        .withFailureHandler(function (err) {
-          showToast(err.message, true);
-        })
-        .generateBatchQueue(selectedBatchId, quantity, getAdminToken());
+        summary.textContent = lines.join("\n");
+        fallbackList.replaceChildren();
+        if (preview.fallbackMembers && preview.fallbackMembers.length) {
+          const tableContainer = document.createElement("div");
+          tableContainer.style.cssText = "max-height: 280px; overflow: auto; border: 1px solid var(--border-color); border-radius: var(--radius-sm);";
+          const table = document.createElement("table");
+          table.style.cssText = "width: 100%; min-width: 900px; border-collapse: collapse; font-size: 12px;";
+          const headers = [
+            "Urutan", "Dipakai", "ID Anggota", "Nama", "RT/RW", "Batch / No. Antrian Asal",
+            "Waktu Antri", "Waktu Diambil", "Beli Bulan Ini", "Kumulatif"
+          ];
+          const tableHead = document.createElement("thead");
+          const headerRow = document.createElement("tr");
+          headers.forEach(function (label) {
+            const cell = document.createElement("th");
+            cell.textContent = label;
+            cell.style.cssText = "position: sticky; top: 0; padding: 8px; text-align: left; background: var(--bg-page); border-bottom: 1px solid var(--border-color); white-space: nowrap;";
+            headerRow.appendChild(cell);
+          });
+          tableHead.appendChild(headerRow);
+          table.appendChild(tableHead);
+
+          const tableBody = document.createElement("tbody");
+          preview.fallbackMembers.forEach(function (member) {
+            const row = document.createElement("tr");
+            const values = [
+              member.no_urut_cadangan,
+              member.dipakai_generate ? "Ya" : "Tidak",
+              member.id_anggota,
+              member.nama,
+              member.rt_rw,
+              `${member.id_batch_asal} / #${member.no_urut_asal}`,
+              member.waktu_antri,
+              member.waktu_ambil,
+              member.beli_bulan_ini,
+              member.beli_kumulatif
+            ];
+            values.forEach(function (value) {
+              const cell = document.createElement("td");
+              cell.textContent = value === undefined || value === null ? "-" : String(value);
+              cell.style.cssText = "padding: 7px 8px; border-bottom: 1px solid var(--border-color); white-space: nowrap;";
+              row.appendChild(cell);
+            });
+            tableBody.appendChild(row);
+          });
+          table.appendChild(tableBody);
+          tableContainer.appendChild(table);
+          fallbackList.appendChild(tableContainer);
+        } else {
+          const emptyMessage = document.createElement("p");
+          emptyMessage.textContent = "Tidak ada anggota yang tersedia sebagai cadangan.";
+          emptyMessage.style.cssText = "font-size: 12px; color: var(--text-muted);";
+          fallbackList.appendChild(emptyMessage);
+        }
+        generateButton.style.display = preview.plannedCount === 0 ? "none" : "";
+        pendingQueueGenerationPreview = preview;
+        pendingQueueGenerationBatchId = preview.batchId;
+        openModal("modal-generate-queue-confirm");
+      })
+      .withFailureHandler(function (err) {
+        pendingQueueGenerationBatchId = "";
+        pendingQueueGenerationPreview = null;
+        showToast(err && err.message ? err.message : "Gagal memeriksa kandidat antrian.", true);
+      })
+      .getBatchQueueGenerationPreview(selectedBatchId, getAdminToken());
+  }
+
+  function confirmAutoGenerateQueue() {
+    const batchId = pendingQueueGenerationBatchId;
+    if (!batchId || batchId !== selectedBatchId || !pendingQueueGenerationPreview) {
+      closeModal("modal-generate-queue-confirm");
+      pendingQueueGenerationBatchId = "";
+      pendingQueueGenerationPreview = null;
+      showToast("Pilihan batch berubah. Silakan periksa ulang sebelum generate.", true);
+      return;
     }
+
+    if (pendingQueueGenerationPreview.plannedCount <= 0) {
+      showToast("Tidak ada anggota aktif yang tersedia setelah pengecualian manual.", true);
+      return;
+    }
+
+    const batch = currentBatches.find(function (item) { return item.id_batch === batchId; });
+    const quantity = batch ? Number(batch.jumlah_stok) || 25 : 25;
+    const expectedMemberIds = pendingQueueGenerationPreview.selectedMembers.map(function (member) {
+      return member.id_anggota;
+    });
+    closeModal("modal-generate-queue-confirm");
+    pendingQueueGenerationBatchId = "";
+    pendingQueueGenerationPreview = null;
+    showToast("Sedang meng-generate antrian berdasarkan prioritas...");
+    appScript.run
+      .withSuccessHandler(function (res) {
+        showToast(res.message);
+        loadBatches();
+        loadDashboardData();
+        loadPublicData();
+      })
+      .withFailureHandler(function (err) {
+        showToast(err && err.message ? err.message : "Gagal meng-generate antrian.", true);
+      })
+      .generateBatchQueue(batchId, quantity, getAdminToken(), expectedMemberIds);
   }
 
   // Buat Batch Modal
@@ -2218,7 +2340,7 @@
           completeBulkQueueChange(bulkContext.requestState, bulkContext.entry, "newStatus", "SUDAH_DIAMBIL", null, bulkContext.entry.statusSelect, res);
         }
         showToast(res.message);
-        loadBatches();
+        loadBatches(true);
         loadDashboardData();
         loadMembersData();
         loadPublicData();
@@ -3159,7 +3281,8 @@
   function buildQueueAnnouncementText() {
     var batch = currentBatches.find(function (b) { return b.id_batch === selectedBatchId; });
     var hargaFmt = getHargaFormatted();
-    var kuota = appSettings.KUOTA_PER_BATCH || "25";
+    var kuota = batch ? Number(batch.jumlah_stok) : currentQueue.length;
+    if (!Number.isFinite(kuota) || kuota <= 0) kuota = currentQueue.length;
     var text = "*DAFTAR ANTRIAN GAS LPG 3KG " + appSettings.NAMA_KOPERASI.toUpperCase() + "*\n";
     text += "\u{1F4C5} Jadwal: " + getBatchScheduleLabel(batch) + "\n";
     text += "\u{1F4E6} Kuota: " + kuota + " Tabung\n";

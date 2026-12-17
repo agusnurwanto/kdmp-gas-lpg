@@ -137,7 +137,7 @@ function createBatch(tglJadwalStr, waktuKirim, jumlahStok, sessionToken) {
  * SMART GENERATOR: Meng-generate 25 Anggota Antrian berdasarkan Algoritma Berkeadilan
  * @param {string} sessionToken - Token sesi admin dari frontend
  */
-function generateBatchQueue(batchId, quotaLimit, sessionToken) {
+function generateBatchQueue(batchId, quotaLimit, sessionToken, expectedMemberIds) {
   requireAdminAuthorization_(sessionToken);
   const db = getDatabase();
 
@@ -180,23 +180,27 @@ function generateBatchQueue(batchId, quotaLimit, sessionToken) {
     };
   }
 
-  // 3. Ambil data anggota aktif
-  const candidateMembers = getQueueCandidateMembers_(db);
+  const plan = getQueueGenerationPlan_(db, antrianValues, batchId, quota);
+  const previouslyQueuedRecipientIds = plan.previouslyQueuedRecipientIds;
+  const selectedMembers = plan.selectedMembers;
+  const fallbackCount = plan.fallbackCount;
 
-  if (candidateMembers.length === 0) {
-    throw new Error("Tidak ada anggota aktif yang tersedia setelah pengecualian antrian diterapkan.");
+  if (plan.allCandidateCount === 0) {
+    throw new Error("Tidak ada anggota aktif yang tersedia. Periksa status anggota dan pengecualian antrian manual.");
   }
-  if (candidateMembers.length < quota) {
-    throw new Error(`Kuota batch ${quota} tabung, tetapi hanya ada ${candidateMembers.length} anggota aktif yang tersedia setelah pengecualian. Antrian tidak dibuat.`);
+  if (selectedMembers.length === 0) {
+    throw new Error("Tidak ada anggota yang dapat dipilih. Anggota aktif masih menunggu di batch sebelumnya atau terkena pengecualian manual.");
   }
 
-  // 4. ALGORITMA SORTING ADIL (FAIR PRIORITY ROUND-ROBIN):
-  // 1. total_beli_bulan_ini terendah (0 dulu)
-  // 2. tgl_terakhir_beli paling lama / 0 (belum pernah)
-  // 3. total_beli_kumulatif terendah
-  // 4. id_anggota deterministik
-  // 5. Ambil kuota teratas (misal 25 orang)
-  const selectedMembers = candidateMembers.slice(0, quota);
+  if (Array.isArray(expectedMemberIds)) {
+    const expectedIds = expectedMemberIds.map(function (memberId) { return String(memberId || "").trim(); });
+    const actualIds = selectedMembers.map(function (member) { return member.id_anggota; });
+    if (expectedIds.length !== actualIds.length ||
+      expectedIds.some(function (memberId, index) { return memberId !== actualIds[index]; })) {
+      throw new Error("Urutan atau daftar prioritas berubah sejak konfirmasi dibuka. Tutup konfirmasi dan periksa daftar terbaru sebelum generate.");
+    }
+  }
+
   const nowStr = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
   const newQueueRows = [];
 
@@ -212,7 +216,8 @@ function generateBatchQueue(batchId, quotaLimit, sessionToken) {
       member.id_anggota, // id_anggota_asli
       member.id_anggota, // id_anggota_penerima (default sama)
       "MENUNGGU",
-      "Auto-generate Sistem Adil (Beli Bulan Ini: " + member.total_beli_bulan_ini + ")",
+      "Auto-generate Sistem Adil (Beli Bulan Ini: " + member.total_beli_bulan_ini + ")" +
+        (previouslyQueuedRecipientIds.has(member.id_anggota) ? " - Prioritas cadangan penerima batch sebelumnya" : ""),
       nowStr,
       "", // waktu_ambil
       ""  // waktu_terakhir_wa
@@ -227,24 +232,232 @@ function generateBatchQueue(batchId, quotaLimit, sessionToken) {
   // 7. Update status Batch menjadi ANTRIAN_SIAP
   sheetBatch.getRange(batchRowIndex, 8).setValue("ANTRIAN_SIAP");
 
+  let message = `Berhasil meng-generate antrian berkeadilan untuk ${selectedMembers.length} anggota pada batch ${batchId}.`;
+  if (fallbackCount > 0) {
+    message += ` ${fallbackCount} penerima yang sudah mengambil gas pada batch sebelumnya dipilih kembali karena kandidat baru tidak mencukupi.`;
+  }
+  if (selectedMembers.length < quota) {
+    message += ` Antrian dibuat untuk seluruh ${selectedMembers.length} anggota aktif yang tersedia; kuota stok batch tetap ${quota} tabung.`;
+  }
+
   return {
     success: true,
-    message: `Berhasil meng-generate antrian berkeadilan untuk ${selectedMembers.length} anggota pada batch ${batchId}!`,
+    message: message,
     batchId: batchId,
     totalGenerated: selectedMembers.length,
+    fallbackCount: fallbackCount,
     selectedMembers: selectedMembers.map((m, i) => ({
       no_urut: i + 1,
       id_anggota: m.id_anggota,
       nama: m.nama_lengkap,
       rt_rw: m.rt_rw,
-      beli_bulan_ini: m.total_beli_bulan_ini
+      beli_bulan_ini: m.total_beli_bulan_ini,
+      dipilih_sebagai_cadangan: previouslyQueuedRecipientIds.has(m.id_anggota)
     }))
+  };
+}
+
+function getBatchQueueGenerationPreview(batchId, sessionToken) {
+  requireAdminAuthorization_(sessionToken);
+  const db = getDatabase();
+  const batchValues = db.getSheetByName(CONFIG.SHEETS.BATCH_PENGIRIMAN).getDataRange().getValues();
+  let batchData = null;
+
+  for (let i = 1; i < batchValues.length; i++) {
+    if (String(batchValues[i][0] || "").trim() === String(batchId || "").trim()) {
+      batchData = batchValues[i];
+      break;
+    }
+  }
+  if (!batchData) throw new Error(`Batch dengan ID ${batchId} tidak ditemukan.`);
+
+  const queueValues = db.getSheetByName(CONFIG.SHEETS.ANTRIAN_DISTRIBUSI).getDataRange().getValues();
+  const existingQueueCount = queueValues.slice(1).filter(function (row) {
+    return String(row[1] || "").trim() === String(batchId || "").trim();
+  }).length;
+  if (existingQueueCount > 0) {
+    return {
+      batchId: String(batchId),
+      alreadyGenerated: true,
+      existingQueueCount: existingQueueCount
+    };
+  }
+
+  const quota = Math.floor(Number(batchData[4]) || CONFIG.DEFAULT_QUOTA_PER_BATCH);
+  const plan = getQueueGenerationPlan_(db, queueValues, batchId, quota);
+
+  return {
+    batchId: String(batchId),
+    alreadyGenerated: false,
+    quota: quota,
+    newCandidateCount: plan.newCandidateCount,
+    waitingCandidateCount: plan.waitingCandidateCount,
+    fallbackCandidateCount: plan.fallbackCandidateCount,
+    fallbackCount: plan.fallbackCount,
+    plannedCount: plan.selectedMembers.length,
+    shortageCount: Math.max(0, quota - plan.selectedMembers.length),
+    selectedMembers: plan.selectedMembers.map(function (member, index) {
+      return {
+        no_urut: index + 1,
+        id_anggota: member.id_anggota,
+        nama: member.nama_lengkap,
+        rt_rw: member.rt_rw,
+        beli_bulan_ini: member.total_beli_bulan_ini,
+        beli_kumulatif: member.total_beli_kumulatif,
+        dipilih_sebagai_cadangan: plan.previouslyQueuedRecipientIds.has(member.id_anggota)
+      };
+    }),
+    fallbackMembers: plan.fallbackMembers.map(function (member, index) {
+      return {
+        no_urut_cadangan: index + 1,
+        id_anggota: member.id_anggota,
+        nama: member.nama_lengkap,
+        rt_rw: member.rt_rw,
+        beli_bulan_ini: member.total_beli_bulan_ini,
+        beli_kumulatif: member.total_beli_kumulatif,
+        id_batch_asal: member.id_batch_asal,
+        no_urut_asal: member.no_urut_asal,
+        waktu_antri: member.waktu_antri,
+        waktu_ambil: member.waktu_ambil,
+        dipakai_generate: member.dipakai_generate
+      };
+    })
+  };
+}
+
+function getQueueGenerationPlan_(db, queueValues, batchId, quota) {
+  const queueRecipientHistory = getQueueRecipientHistory_(queueValues, batchId);
+  const previouslyQueuedRecipientIds = queueRecipientHistory.previouslyQueuedRecipientIds;
+  const allCandidates = getQueueCandidateMembers_(db);
+  const newCandidates = allCandidates.filter(function (member) {
+    return !previouslyQueuedRecipientIds.has(member.id_anggota);
+  });
+  const waitingCandidates = allCandidates.filter(function (member) {
+    return queueRecipientHistory.waitingRecipientIds.has(member.id_anggota);
+  });
+  const fallbackCandidates = allCandidates.filter(function (member) {
+    return queueRecipientHistory.pickedUpRecipientIds.has(member.id_anggota) &&
+      !queueRecipientHistory.waitingRecipientIds.has(member.id_anggota);
+  });
+  const latestPickedUpQueueByRecipient = getLatestPickedUpQueueByRecipient_(queueValues, batchId);
+  const selectedMembers = newCandidates.slice(0, quota);
+  const fallbackCount = Math.min(quota - selectedMembers.length, fallbackCandidates.length);
+  const selectedFallbackCandidates = fallbackCandidates.slice(0, fallbackCount);
+  const selectedFallbackIds = new Set(selectedFallbackCandidates.map(function (member) {
+    return member.id_anggota;
+  }));
+  selectedMembers.push.apply(selectedMembers, selectedFallbackCandidates);
+  const fallbackMembers = fallbackCandidates.map(function (member) {
+    const previousQueue = latestPickedUpQueueByRecipient.get(member.id_anggota);
+    return {
+      id_anggota: member.id_anggota,
+      nama_lengkap: member.nama_lengkap,
+      rt_rw: member.rt_rw,
+      total_beli_bulan_ini: member.total_beli_bulan_ini,
+      total_beli_kumulatif: member.total_beli_kumulatif,
+      id_batch_asal: previousQueue ? previousQueue.batchId : "-",
+      no_urut_asal: previousQueue ? previousQueue.queueNumber : "-",
+      waktu_antri: previousQueue ? previousQueue.waktuAntri : "-",
+      waktu_ambil: previousQueue ? previousQueue.waktuAmbil : "-",
+      dipakai_generate: selectedFallbackIds.has(member.id_anggota)
+    };
+  });
+
+  return {
+    previouslyQueuedRecipientIds: previouslyQueuedRecipientIds,
+    allCandidateCount: allCandidates.length,
+    newCandidateCount: newCandidates.length,
+    waitingCandidateCount: waitingCandidates.length,
+    fallbackCandidateCount: fallbackCandidates.length,
+    fallbackCount: fallbackCount,
+    fallbackMembers: fallbackMembers,
+    selectedMembers: selectedMembers
+  };
+}
+
+function formatQueueGenerationTimestamp_(value) {
+  if (!value) return "-";
+  const date = value instanceof Date ? value : new Date(value);
+  if (!Number.isFinite(date.getTime())) return String(value);
+  return Utilities.formatDate(date, "Asia/Jakarta", "yyyy-MM-dd HH:mm");
+}
+
+function getLatestPickedUpQueueByRecipient_(queueValues, excludedBatchId) {
+  const latestQueueByRecipient = new Map();
+  for (let i = 1; i < queueValues.length; i++) {
+    const row = queueValues[i];
+    if ((excludedBatchId && String(row[1] || "").trim() === String(excludedBatchId).trim()) ||
+        String(row[5] || "").trim() !== "SUDAH_DIAMBIL") continue;
+
+    const recipientId = String(row[4] || "").trim();
+    if (!recipientId) continue;
+
+    const parsedPickedUpAt = row[8] ? new Date(row[8]).getTime() : 0;
+    const parsedQueuedAt = row[7] ? new Date(row[7]).getTime() : 0;
+    const pickedUpAt = Number.isFinite(parsedPickedUpAt) ? parsedPickedUpAt : 0;
+    const queuedAt = Number.isFinite(parsedQueuedAt) ? parsedQueuedAt : 0;
+    const previousQueue = latestQueueByRecipient.get(recipientId);
+    if (!previousQueue || pickedUpAt > previousQueue.pickedUpAt ||
+        (pickedUpAt === previousQueue.pickedUpAt &&
+          (queuedAt < previousQueue.queuedAt ||
+            (queuedAt === previousQueue.queuedAt && Number(row[2] || 0) < previousQueue.queueNumber)))) {
+      latestQueueByRecipient.set(recipientId, {
+        batchId: String(row[1] || ""),
+        queueNumber: Number(row[2] || 0),
+        queuedAt: queuedAt,
+        pickedUpAt: pickedUpAt,
+        waktuAntri: formatQueueGenerationTimestamp_(row[7]),
+        waktuAmbil: formatQueueGenerationTimestamp_(row[8])
+      });
+    }
+  }
+  return latestQueueByRecipient;
+}
+
+function getQueueRecipientHistory_(queueValues, batchId) {
+  const waitingRecipientIds = new Set();
+  const pickedUpRecipientIds = new Set();
+  for (let i = 1; i < queueValues.length; i++) {
+    const row = queueValues[i];
+    if (String(row[1] || "").trim() === String(batchId || "").trim()) continue;
+
+    const status = String(row[5] || "").trim();
+    if (status !== "MENUNGGU" && status !== "SUDAH_DIAMBIL") continue;
+
+    const recipientId = String(row[4] || "").trim();
+    if (!recipientId) continue;
+    if (status === "MENUNGGU") waitingRecipientIds.add(recipientId);
+    if (status === "SUDAH_DIAMBIL") pickedUpRecipientIds.add(recipientId);
+  }
+
+  return {
+    waitingRecipientIds: waitingRecipientIds,
+    pickedUpRecipientIds: pickedUpRecipientIds,
+    previouslyQueuedRecipientIds: new Set(
+      Array.from(waitingRecipientIds).concat(Array.from(pickedUpRecipientIds))
+    )
   };
 }
 
 function getQueueCandidateMembers_(db, excludedMemberIds) {
   const sheetAnggota = db.getSheetByName(CONFIG.SHEETS.ANGGOTA);
   const memberValues = sheetAnggota.getDataRange().getValues();
+  const queueValues = db.getSheetByName(CONFIG.SHEETS.ANTRIAN_DISTRIBUSI).getDataRange().getValues();
+  const latestPickedUpQueueByRecipient = getLatestPickedUpQueueByRecipient_(queueValues);
+  const waitingQueueTimeByRecipient = new Map();
+  for (let i = 1; i < queueValues.length; i++) {
+    const row = queueValues[i];
+    if (String(row[5] || "").trim() !== "MENUNGGU") continue;
+
+    const recipientId = String(row[4] || "").trim();
+    const queuedAt = row[7] ? new Date(row[7]).getTime() : 0;
+    if (!recipientId || !Number.isFinite(queuedAt) || queuedAt <= 0) continue;
+
+    const previousQueuedAt = waitingQueueTimeByRecipient.get(recipientId);
+    if (previousQueuedAt === undefined || queuedAt < previousQueuedAt) {
+      waitingQueueTimeByRecipient.set(recipientId, queuedAt);
+    }
+  }
   const exemptedMemberIds = new Set(
     getQueueExemptionSheet_().getDataRange().getValues().slice(1)
       .map(function (row) { return String(row[0] || "").trim(); })
@@ -261,6 +474,7 @@ function getQueueCandidateMembers_(db, excludedMemberIds) {
     const memberId = String(row[0] || "").trim();
     if (exemptedMemberIds.has(memberId) || excludedIds.has(memberId)) continue;
 
+    const latestPickedUpQueue = latestPickedUpQueueByRecipient.get(memberId);
     candidateMembers.push({
       id_anggota: memberId,
       nama_lengkap: String(row[3]),
@@ -268,7 +482,11 @@ function getQueueCandidateMembers_(db, excludedMemberIds) {
       no_whatsapp: String(row[5]),
       total_beli_kumulatif: Number(row[7] || 0),
       total_beli_bulan_ini: Number(row[8] || 0),
-      tgl_terakhir_beli: row[9] ? new Date(row[9]).getTime() : 0
+      tgl_prioritas_ambil: latestPickedUpQueue ? latestPickedUpQueue.pickedUpAt :
+        (row[9] ? new Date(row[9]).getTime() : 0),
+      waktu_prioritas_antrian: latestPickedUpQueue ? latestPickedUpQueue.queuedAt :
+        (waitingQueueTimeByRecipient.get(memberId) || 0),
+      no_urut_prioritas_antrian: latestPickedUpQueue ? latestPickedUpQueue.queueNumber : 0
     });
   }
 
@@ -276,11 +494,17 @@ function getQueueCandidateMembers_(db, excludedMemberIds) {
     if (a.total_beli_bulan_ini !== b.total_beli_bulan_ini) {
       return a.total_beli_bulan_ini - b.total_beli_bulan_ini;
     }
-    if (a.tgl_terakhir_beli !== b.tgl_terakhir_beli) {
-      return a.tgl_terakhir_beli - b.tgl_terakhir_beli;
-    }
     if (a.total_beli_kumulatif !== b.total_beli_kumulatif) {
       return a.total_beli_kumulatif - b.total_beli_kumulatif;
+    }
+    if (a.waktu_prioritas_antrian !== b.waktu_prioritas_antrian) {
+      return a.waktu_prioritas_antrian - b.waktu_prioritas_antrian;
+    }
+    if (a.no_urut_prioritas_antrian !== b.no_urut_prioritas_antrian) {
+      return a.no_urut_prioritas_antrian - b.no_urut_prioritas_antrian;
+    }
+    if (a.tgl_prioritas_ambil !== b.tgl_prioritas_ambil) {
+      return a.tgl_prioritas_ambil - b.tgl_prioritas_ambil;
     }
     return a.id_anggota.localeCompare(b.id_anggota);
   });
